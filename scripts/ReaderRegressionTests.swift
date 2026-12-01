@@ -3750,12 +3750,16 @@ struct ReaderRegressionTests {
                 let truncated = DocumentTabState.suggestedBookmarkTitle(
                     from: "A very long mathematical chapter heading about eigenvalues and singular value decomposition"
                 )
+                let cjkWithSpace = DocumentTabState.suggestedBookmarkTitle(from: "第一章 十年后的约定")
+                let cjkCollapsed = DocumentTabState.suggestedBookmarkTitle(from: "第一章   十年后的约定\n")
                 check(coverTitle == L10n.pageTitle("1")
                       && midSectionTitle == "Basic Operations"
                       && samePageSpotTitle == "Linear Independence"
                       && aboveHeadingSpotTitle == "Basic Operations"
-                      && truncated == "A very long mathematical chapter heading about…",
-                      "smartBookmarkTitle uses enclosing outline section, clean page fallback, and word-boundary truncation")
+                      && truncated == "A very long mathematical chapter heading about…"
+                      && cjkWithSpace == "第一章 十年后的约定"
+                      && cjkCollapsed == "第一章 十年后的约定",
+                      "smartBookmarkTitle uses enclosing outline section, clean page fallback, preserves CJK spaces, and word-boundary truncates")
             }
 
             // Outline scroll auto-expand & auto-collapse reconciliation

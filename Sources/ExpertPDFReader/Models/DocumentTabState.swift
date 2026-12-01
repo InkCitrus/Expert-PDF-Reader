@@ -1065,7 +1065,9 @@ public final class DocumentTabState: ObservableObject, Identifiable {
 
     public static func suggestedBookmarkTitle(from rawText: String?) -> String? {
         guard let rawText else { return nil }
-        let normalized = PDFTextCleanup.normalize(rawText)
+        // Preserve intentional spaces in outline headings (e.g. "第一章 十年后的约定");
+        // only collapse runs of whitespace/newlines without stripping CJK separators.
+        let normalized = rawText
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard normalized.count >= 2 else { return nil }

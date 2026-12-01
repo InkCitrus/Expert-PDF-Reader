@@ -701,3 +701,15 @@
 "Delete Note" = "刪除筆記";
 "写下笔记…|||Write a note…" = "寫下筆記…";
 "Write a note…" = "寫下筆記…";
+"包含高亮与笔记|||Include Highlights & Notes" = "包含高亮與筆記";
+"Include Highlights & Notes" = "包含高亮與筆記";
+"筛选书签与批注…|||Filter bookmarks & notes…" = "篩選書籤與批注…";
+"Filter bookmarks & notes…" = "篩選書籤與批注…";
+"筛选文字或页码…|||Filter text or page…" = "篩選文字或頁碼…";
+"Filter text or page…" = "篩選文字或頁碼…";
+"没有匹配的书签或批注|||No Matching Bookmarks or Notes" = "沒有相符的書籤或批注";
+"No Matching Bookmarks or Notes" = "沒有相符的書籤或批注";
+"可按关键词、页码（如 12、p12、10-20）或颜色筛选|||Filter by keyword, page (e.g. 12, p12, 10-20), or color" = "可依關鍵字、頁碼（如 12、p12、10-20）或顏色篩選";
+"Filter by keyword, page (e.g. 12, p12, 10-20), or color" = "可依關鍵字、頁碼（如 12、p12、10-20）或顏色篩選";
+"高亮工具栏|||Highlight Toolbar" = "高亮工具列";
+"Highlight Toolbar" = "高亮工具列";

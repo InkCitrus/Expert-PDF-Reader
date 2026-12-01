@@ -701,3 +701,15 @@
 "Delete Note" = "Notiz löschen";
 "写下笔记…|||Write a note…" = "Notiz schreiben…";
 "Write a note…" = "Notiz schreiben…";
+"包含高亮与笔记|||Include Highlights & Notes" = "Markierungen & Notizen einschließen";
+"Include Highlights & Notes" = "Markierungen & Notizen einschließen";
+"筛选书签与批注…|||Filter bookmarks & notes…" = "Lesezeichen & Notizen filtern…";
+"Filter bookmarks & notes…" = "Lesezeichen & Notizen filtern…";
+"筛选文字或页码…|||Filter text or page…" = "Text oder Seite filtern…";
+"Filter text or page…" = "Text oder Seite filtern…";
+"没有匹配的书签或批注|||No Matching Bookmarks or Notes" = "Keine passenden Lesezeichen oder Notizen";
+"No Matching Bookmarks or Notes" = "Keine passenden Lesezeichen oder Notizen";
+"可按关键词、页码（如 12、p12、10-20）或颜色筛选|||Filter by keyword, page (e.g. 12, p12, 10-20), or color" = "Nach Begriff, Seite (z. B. 12, p12, 10-20) oder Farbe filtern";
+"Filter by keyword, page (e.g. 12, p12, 10-20), or color" = "Nach Begriff, Seite (z. B. 12, p12, 10-20) oder Farbe filtern";
+"高亮工具栏|||Highlight Toolbar" = "Markierungs-Symbolleiste";
+"Highlight Toolbar" = "Markierungs-Symbolleiste";

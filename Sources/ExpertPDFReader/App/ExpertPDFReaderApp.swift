@@ -269,6 +269,7 @@ private struct PrimaryWindowSceneRoot: View {
                     openWindow(id: "main")
                 }
                 store.applyAppAppearance()
+                store.presentRestoredDetachedWindowsIfNeeded()
             }
             .onOpenURL { url in
                 store.openDocument(at: url)
@@ -332,10 +333,13 @@ struct ReaderMenuCommands: Commands {
             .disabled(store.activeDocumentTab == nil)
 
             Button(L10n.tr("导出…", "Export…")) {
-                store.activeDocumentTab?.beginExportPanel(
-                    in: store.activeSession.nsWindow,
-                    session: store.activeSession
-                )
+                if let tab = store.activeDocumentTab {
+                    tab.beginExportPanel(
+                        in: store.activeSession.nsWindow,
+                        session: store.activeSession,
+                        highlights: store.highlights(for: tab.activeThumbnailSource.documentID)
+                    )
+                }
             }
             .keyboardShortcut("e", modifiers: [.command, .shift])
             .disabled(!PageImageClipboard.canCopy(store.activeDocumentTab?.currentPageForCopying))

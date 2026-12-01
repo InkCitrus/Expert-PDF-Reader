@@ -188,6 +188,9 @@ public final class DocumentTabState: ObservableObject, Identifiable {
             if splitMode == .disabled {
                 activatePane(isSecondary: false)
                 if showSplitDocumentPicker { showSplitDocumentPicker = false }
+                if searchTargetIsSecondary {
+                    retargetActiveSearchAfterSplitChange()
+                }
             }
         }
     }
@@ -210,6 +213,7 @@ public final class DocumentTabState: ObservableObject, Identifiable {
     }
 
     var targetsSecondaryPane: Bool { hasSecondaryCanvas && isSecondaryPaneActive }
+    public var activeSharingURL: URL { activeThumbnailSource.documentID.url }
     var activeZoomScale: CGFloat { targetsSecondaryPane ? secondaryZoomScale : zoomScale }
     var activePaneFitsWidth: Bool { targetsSecondaryPane ? secondaryIsAutoScaling : isAutoScaling }
 
@@ -388,7 +392,8 @@ public final class DocumentTabState: ObservableObject, Identifiable {
         in window: NSWindow?,
         initialPages: [Int]? = nil,
         source: ReaderThumbnailSource? = nil,
-        session: ReaderWindowSession? = nil
+        session: ReaderWindowSession? = nil,
+        highlights: [HighlightItem] = []
     ) {
         let targetSource = source ?? activeThumbnailSource
         let doc = targetSource.document
@@ -405,6 +410,7 @@ public final class DocumentTabState: ObservableObject, Identifiable {
             documentTitle: docTitle,
             currentPageIndex: max(0, min(doc.pageCount - 1, targetSource.pageIndex)),
             usesBookNumbers: usesBookNums,
+            highlights: highlights,
             labelForPage: { [weak self] idx in
                 self?.thumbnailPageNumber(at: idx, in: doc) ?? "\(idx + 1)"
             },
@@ -447,9 +453,11 @@ public final class DocumentTabState: ObservableObject, Identifiable {
     @Published public var isSearchVisible: Bool = false
     @Published public var searchQuery: String = ""
     @Published public var searchMatches: [SearchMatchItem] = []
-    @Published public var selectedMatchIndex: Int = 0
+    @Published public var selectedMatchIndex: Int = -1
     @Published public private(set) var lastSearchedQuery: String = ""
     @Published public private(set) var isSearching: Bool = false
+    @Published public private(set) var searchTargetIsSecondary: Bool = false
+    public private(set) weak var searchTargetDocument: PDFDocument?
     @Published public var searchFocusToken: Int = 0
 
     // Action triggers for PDFView imperative commands
@@ -464,6 +472,7 @@ public final class DocumentTabState: ObservableObject, Identifiable {
     /// Exact viewport-top reading spot restored by history Back/Forward jumps (`⌘[` / `⌘]`).
     @Published public var pageJumpScrollSpot: ReadingSpot?
     @Published private(set) var secondaryPageJumpToken: Int = 0
+    @Published public var secondaryPageJumpPoint: CGPoint?
     /// Bumped when crop boxes change after layout (Clear Margins finishing in the background)
     @Published public var clearMarginsLayoutToken: Int = 0
     /// Bumped by Go › Go to Page… (⌥⌘G) to open the page counter's Go to Page popover
@@ -471,6 +480,8 @@ public final class DocumentTabState: ObservableObject, Identifiable {
     /// Bumped when jumping to or creating a precise in-page bookmark so the canvas flashes a subtle anchor cue.
     @Published public var bookmarkPulseToken: Int = 0
     public var bookmarkPulseTarget: (pageIndex: Int, point: CGPoint)?
+    @Published public var secondaryBookmarkPulseToken: Int = 0
+    public var secondaryBookmarkPulseTarget: (pageIndex: Int, point: CGPoint)?
     /// Tracks the most recently clicked/created bookmark so multiple bookmarks on one page highlight accurately.
     @Published public var activeBookmarkID: UUID?
     /// Triggered when `+` is clicked on an already-bookmarked spot to open its inline rename field.
@@ -499,6 +510,8 @@ public final class DocumentTabState: ObservableObject, Identifiable {
 
     private var searchTask: Task<Void, Never>?
     private var searchGeneration = 0
+    private var pendingJumpToFirstSearchMatch = false
+    private var hasRecordedPreSearchOrigin = false
     private var pageScanTask: Task<Void, Never>?
     private let declaresRightToLeft: Bool
 
@@ -672,6 +685,89 @@ public final class DocumentTabState: ObservableObject, Identifiable {
         )
     }
 
+    /// Where on the page the reader jumped via outline / search / bookmark (preserved across tab switches)
+    public struct SplitViewSnapshot: Codable, Equatable, Sendable {
+        public var mode: ReaderSplitMode
+        public var secondaryPath: String?
+        public var secondaryPageIndex: Int
+        public var secondaryZoomScale: Double?
+        public var secondaryIsAutoScaling: Bool?
+        public var isSwapped: Bool
+        public var syncScrollAndZoom: Bool
+        public var dividerFractions: [String: Double]?
+    }
+
+    var splitViewSnapshot: SplitViewSnapshot? {
+        guard splitMode != .disabled else { return nil }
+        let fractions: [String: Double]? = splitDividerFractions.isEmpty
+            ? nil
+            : Dictionary(uniqueKeysWithValues: splitDividerFractions.map { ($0.key.rawValue, Double($0.value)) })
+        return SplitViewSnapshot(
+            mode: splitMode,
+            secondaryPath: secondaryDocumentURL.map { DocumentID(url: $0).normalizedPath },
+            secondaryPageIndex: secondaryPageIndex,
+            secondaryZoomScale: Double(secondaryZoomScale),
+            secondaryIsAutoScaling: secondaryIsAutoScaling,
+            isSwapped: isSplitSwapped,
+            syncScrollAndZoom: syncScrollAndZoom,
+            dividerFractions: fractions
+        )
+    }
+
+    func restoreSplitView(_ snapshot: SplitViewSnapshot, resolveURL: (String) -> URL?) {
+        guard snapshot.mode != .disabled else { return }
+        let secondaryDoc: PDFDocument
+        let secondaryID: DocumentID
+        let secondaryPass: String?
+        if let path = snapshot.secondaryPath, path != documentID.normalizedPath {
+            guard let resolved = resolveURL(path),
+                  let loaded = PDFDocumentLoader.load(url: resolved, interactive: false) else {
+                return
+            }
+            ScannedPageCache.install(on: loaded.document)
+            secondaryDoc = loaded.document
+            secondaryID = DocumentID(url: resolved)
+            secondaryPass = loaded.password
+        } else {
+            secondaryDoc = pdfDocument
+            secondaryID = documentID
+            secondaryPass = password
+        }
+
+        secondaryDocumentPassword = secondaryPass
+        secondaryDocumentID = secondaryID
+        secondaryPDFDocument = secondaryDoc
+        secondaryPageIndex = max(0, min(snapshot.secondaryPageIndex, max(0, secondaryDoc.pageCount - 1)))
+        if let zoom = snapshot.secondaryZoomScale, zoom.isFinite {
+            secondaryZoomScale = CGFloat(min(10.0, max(0.1, zoom)))
+        }
+        if let autoScale = snapshot.secondaryIsAutoScaling {
+            secondaryIsAutoScaling = autoScale
+        }
+        isSplitSwapped = snapshot.isSwapped
+        syncScrollAndZoom = snapshot.syncScrollAndZoom
+        if let rawFractions = snapshot.dividerFractions {
+            var restoredFractions: [ReaderSplitMode: CGFloat] = [:]
+            for (rawKey, value) in rawFractions where value.isFinite {
+                if let mode = ReaderSplitMode(rawValue: rawKey), mode != .disabled {
+                    restoredFractions[mode] = CGFloat(min(0.9, max(0.1, value)))
+                }
+            }
+            splitDividerFractions = restoredFractions
+        }
+        secondaryReadingSpot = nil
+        secondaryReadingSpotBeforeCropChange = nil
+        secondaryPageJumpPoint = nil
+        secondaryBookmarkPulseTarget = nil
+        showSplitDocumentPicker = false
+        secondaryCropper = secondaryDoc === pdfDocument ? nil : makeCropper(for: secondaryDoc, url: secondaryID.url, password: secondaryPass)
+        if isClearMarginsEnabled {
+            secondaryCropper?.apply(enabled: true, around: secondaryPageIndex)
+        }
+        splitMode = snapshot.mode
+        activatePane(isSecondary: false)
+    }
+
     /// Applied before the reader view is created; `PDFReaderCanvasView` picks it up in `makeNSView`.
     public func restore(_ position: ReadingPosition) {
         currentPageIndex = max(0, min(position.pageIndex, pageCount - 1))
@@ -811,8 +907,9 @@ public final class DocumentTabState: ObservableObject, Identifiable {
         return nil
     }
 
-    public func bookmarkVerticalPercentage(for bookmark: BookmarkItem) -> Int? {
-        guard let y = bookmark.pageY, let page = pdfDocument.page(at: bookmark.pageIndex) else { return nil }
+    public func bookmarkVerticalPercentage(for bookmark: BookmarkItem, in document: PDFDocument? = nil) -> Int? {
+        let doc = document ?? pdfDocument
+        guard let y = bookmark.pageY, let page = doc.page(at: bookmark.pageIndex) else { return nil }
         let box = page.bounds(for: .cropBox)
         guard box.height > 1 else { return nil }
         var fraction = (box.maxY - CGFloat(y)) / box.height
@@ -823,88 +920,110 @@ public final class DocumentTabState: ObservableObject, Identifiable {
         return Int((clamped * 100).rounded())
     }
 
-    public func bookmarkRegionLabel(for bookmark: BookmarkItem) -> String? {
-        guard let pct = bookmarkVerticalPercentage(for: bookmark) else { return nil }
+    public func bookmarkRegionLabel(for bookmark: BookmarkItem, in document: PDFDocument? = nil) -> String? {
+        guard let pct = bookmarkVerticalPercentage(for: bookmark, in: document) else { return nil }
         if pct < 33 { return L10n.tr("页面上方", "Top") }
         if pct <= 67 { return L10n.tr("页面中部", "Middle") }
         return L10n.tr("页面下方", "Bottom")
     }
 
-    public func smartBookmarkTitle(at pageIndex: Int, point: CGPoint?) -> String {
-        let fallback = L10n.pageTitle(displayPageNumber(at: pageIndex))
-        guard (0..<pageCount).contains(pageIndex) else { return fallback }
-        let targetY = point?.y ?? .infinity
+    public func smartBookmarkTitle(at pageIndex: Int, point: CGPoint?, in document: PDFDocument? = nil) -> String {
+        let doc = document ?? pdfDocument
+        let fallback = L10n.pageTitle(thumbnailPageNumber(at: pageIndex, in: doc))
+        guard (0..<doc.pageCount).contains(pageIndex) else { return fallback }
 
-        // 1. Prefer an outline section on this exact page at or above the bookmarked spot.
-        var bestSamePageTitle: (title: String, y: CGFloat)?
-        if let root = pdfDocument.outlineRoot {
+        struct OutlineCandidate {
+            let title: String
+            let pageIndex: Int
+            let y: CGFloat
+            let order: Int
+        }
+
+        var entries: [OutlineCandidate] = []
+        if let root = doc.outlineRoot {
             func walkOutline(_ node: PDFOutline) {
                 for i in 0..<node.numberOfChildren {
                     guard let child = node.child(at: i) else { continue }
                     let dest = child.destination ?? (child.action as? PDFActionGoTo)?.destination
-                    if let page = dest?.page, pdfDocument.index(for: page) == pageIndex,
-                       let rawLabel = child.label?.trimmingCharacters(in: .whitespacesAndNewlines),
-                       rawLabel.count >= 2 {
-                        let rawY = dest?.point.y ?? .infinity
-                        let entryY = rawY > 900_000 ? CGFloat.infinity : rawY
-                        if entryY >= targetY - 24 {
-                            if let existing = bestSamePageTitle {
-                                if entryY < existing.y {
-                                    bestSamePageTitle = (rawLabel, entryY)
-                                }
-                            } else {
-                                bestSamePageTitle = (rawLabel, entryY)
-                            }
+                    if let page = dest?.page {
+                        let idx = doc.index(for: page)
+                        if (0..<doc.pageCount).contains(idx),
+                           let rawLabel = child.label?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           rawLabel.count >= 2 {
+                            let rawY = dest?.point.y ?? .infinity
+                            let entryY = (rawY.isFinite && rawY <= 900_000) ? rawY : CGFloat.infinity
+                            entries.append(OutlineCandidate(title: rawLabel, pageIndex: idx, y: entryY, order: entries.count))
                         }
                     }
                     walkOutline(child)
                 }
             }
             walkOutline(root)
-        } else if let entries = cachedGeneratedOutline?.entries {
-            for entry in entries where entry.pageIndex == pageIndex {
-                let entryY = entry.destinationPoint?.y ?? .infinity
-                if entryY >= targetY - 24 {
-                    if let existing = bestSamePageTitle {
-                        if entryY < existing.y {
-                            bestSamePageTitle = (entry.title, entryY)
-                        }
-                    } else {
-                        bestSamePageTitle = (entry.title, entryY)
-                    }
-                }
+        } else if doc === pdfDocument, let generated = cachedGeneratedOutline?.entries {
+            for entry in generated where (0..<doc.pageCount).contains(entry.pageIndex) {
+                let rawLabel = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard rawLabel.count >= 2 else { continue }
+                let rawY = entry.destinationPoint?.y ?? .infinity
+                let entryY = (rawY.isFinite && rawY <= 900_000) ? rawY : CGFloat.infinity
+                entries.append(OutlineCandidate(title: rawLabel, pageIndex: entry.pageIndex, y: entryY, order: entries.count))
             }
         }
-        if let heading = bestSamePageTitle?.title,
+
+        let bestOutline: OutlineCandidate?
+        if let point {
+            let eligible = entries.filter { entry in
+                entry.pageIndex < pageIndex || (entry.pageIndex == pageIndex && entry.y >= point.y - 24)
+            }
+            bestOutline = eligible.max { a, b in
+                if a.pageIndex != b.pageIndex { return a.pageIndex < b.pageIndex }
+                if a.pageIndex == pageIndex && abs(a.y - b.y) > 1 {
+                    // On the target page, the heading with smaller y is closer above `point.y`.
+                    return a.y > b.y
+                }
+                return a.order < b.order
+            }
+        } else {
+            let samePage = entries.filter { $0.pageIndex == pageIndex }
+            if !samePage.isEmpty {
+                // Whole-page bookmark: prefer the opening heading at the top of the page (breaking ties by deeper section).
+                bestOutline = samePage.max { a, b in
+                    if a.y.isFinite && b.y.isFinite && abs(a.y - b.y) > 24 {
+                        return a.y < b.y
+                    }
+                    return a.order < b.order
+                }
+            } else {
+                bestOutline = entries
+                    .filter { $0.pageIndex < pageIndex }
+                    .max { a, b in
+                        if a.pageIndex != b.pageIndex { return a.pageIndex < b.pageIndex }
+                        return a.order < b.order
+                    }
+            }
+        }
+
+        if let heading = bestOutline?.title,
            let cleaned = Self.suggestedBookmarkTitle(from: heading) {
             return cleaned
         }
 
-        // 2. Fall back to a short non-numeric line near the top/spot on native text pages.
-        if let page = pdfDocument.page(at: pageIndex),
-           !page.hasFullPageScanImage,
-           page.numberOfCharacters > 0 {
-            if let point,
-               let lineText = page.selectionForLine(at: point)?.string,
-               let cleaned = Self.suggestedBookmarkTitle(from: lineText),
-               PageNumberLabel.positiveNumber(cleaned) == nil {
-                return cleaned
-            }
-            if let pageText = page.string {
-                for rawLine in pageText.prefix(240).components(separatedBy: .newlines) {
-                    let candidate = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard candidate.count >= 4 && candidate.count <= 48,
-                          PageNumberLabel.positiveNumber(candidate) == nil,
-                          let cleaned = Self.suggestedBookmarkTitle(from: candidate) else { continue }
-                    return cleaned
-                }
-            }
-        }
         return fallback
     }
 
-    public func navigateToHighlight(_ item: HighlightItem) {
+    public func navigateToHighlight(_ item: HighlightItem, inSecondaryPane: Bool? = nil) {
         activeHighlightID = item.id
+        let useSecondary = inSecondaryPane ?? targetsSecondaryPane
+        if useSecondary {
+            if let point = item.anchorPoint {
+                secondaryBookmarkPulseTarget = (pageIndex: item.pageIndex, point: point)
+                secondaryBookmarkPulseToken &+= 1
+                navigateSecondaryPane(to: item.pageIndex, point: point)
+            } else {
+                secondaryBookmarkPulseTarget = nil
+                navigateSecondaryPane(to: item.pageIndex, point: nil)
+            }
+            return
+        }
         if let point = item.anchorPoint {
             bookmarkPulseTarget = (pageIndex: item.pageIndex, point: point)
             bookmarkPulseToken &+= 1
@@ -915,8 +1034,20 @@ public final class DocumentTabState: ObservableObject, Identifiable {
         }
     }
 
-    public func navigateToBookmark(_ bookmark: BookmarkItem) {
+    public func navigateToBookmark(_ bookmark: BookmarkItem, inSecondaryPane: Bool? = nil) {
         activeBookmarkID = bookmark.id
+        let useSecondary = inSecondaryPane ?? targetsSecondaryPane
+        if useSecondary {
+            if let point = bookmark.destinationPoint {
+                secondaryBookmarkPulseTarget = (pageIndex: bookmark.pageIndex, point: point)
+                secondaryBookmarkPulseToken &+= 1
+                navigateSecondaryPane(to: bookmark.pageIndex, point: point)
+            } else {
+                secondaryBookmarkPulseTarget = nil
+                navigateSecondaryPane(to: bookmark.pageIndex, point: nil)
+            }
+            return
+        }
         if let point = bookmark.destinationPoint {
             bookmarkPulseTarget = (pageIndex: bookmark.pageIndex, point: point)
             bookmarkPulseToken &+= 1
@@ -934,21 +1065,35 @@ public final class DocumentTabState: ObservableObject, Identifiable {
 
     public static func suggestedBookmarkTitle(from rawText: String?) -> String? {
         guard let rawText else { return nil }
-        let normalized = PDFTextCleanup.normalize(rawText)
+        // Preserve intentional spaces in outline headings (e.g. "第一章 十年后的约定");
+        // only collapse runs of whitespace/newlines without stripping CJK separators.
+        let normalized = rawText
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard normalized.count >= 2 else { return nil }
-        if normalized.count <= 36 { return normalized }
-        return String(normalized.prefix(36)).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+        let maxLength = 56
+        if normalized.count <= maxLength { return normalized }
+        let prefix = String(normalized.prefix(maxLength))
+        let cut: String
+        if let spaceIdx = prefix.lastIndex(of: " "),
+           prefix.distance(from: spaceIdx, to: prefix.endIndex) <= 18,
+           prefix.distance(from: prefix.startIndex, to: spaceIdx) >= 16 {
+            cut = String(prefix[..<spaceIdx])
+        } else {
+            cut = prefix
+        }
+        let cleaned = cut.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ",:;/-–—")))
+        return (cleaned.isEmpty ? prefix.trimmingCharacters(in: .whitespacesAndNewlines) : cleaned) + "…"
     }
 
-    func navigateSecondaryPane(to index: Int) {
+    func navigateSecondaryPane(to index: Int, point: CGPoint? = nil) {
         guard let document = secondaryPDFDocument, (0..<document.pageCount).contains(index),
-              index != secondaryPageIndex else { return }
+              index != secondaryPageIndex || point != nil else { return }
         secondaryReadingSpot = nil
         secondaryPageIndex = index
+        secondaryPageJumpPoint = point
         secondaryPageJumpToken &+= 1
-        if syncScrollAndZoom && index < pageCount {
+        if syncScrollAndZoom && index < pageCount && index != currentPageIndex {
             navigateToPage(index, recordHistory: false)
         }
     }
@@ -1052,8 +1197,12 @@ public final class DocumentTabState: ObservableObject, Identifiable {
         cancelSearch()
         searchQuery = ""
         searchMatches = []
-        selectedMatchIndex = 0
+        selectedMatchIndex = -1
         lastSearchedQuery = ""
+        pendingJumpToFirstSearchMatch = false
+        hasRecordedPreSearchOrigin = false
+        searchTargetIsSecondary = false
+        searchTargetDocument = nil
         isSearchVisible = false
     }
 
@@ -1155,11 +1304,14 @@ public final class DocumentTabState: ObservableObject, Identifiable {
 
     private func setSecondaryDocument(_ document: PDFDocument, id: DocumentID, password: String?, pageIndex: Int,
                                       activateSecondary: Bool = true) {
+        let documentChanged = searchTargetIsSecondary && searchTargetDocument !== document
         secondaryDocumentPassword = password
         secondaryDocumentID = id
         secondaryPageIndex = max(0, min(pageIndex, document.pageCount - 1))
         secondaryReadingSpot = nil
         secondaryReadingSpotBeforeCropChange = nil
+        secondaryPageJumpPoint = nil
+        secondaryBookmarkPulseTarget = nil
         secondaryIsAutoScaling = true
         secondaryPDFDocument = document
         showSplitDocumentPicker = false
@@ -1173,6 +1325,9 @@ public final class DocumentTabState: ObservableObject, Identifiable {
         secondaryCropper = document === pdfDocument ? nil : makeCropper(for: document, url: id.url, password: password)
         if isClearMarginsEnabled {
             secondaryCropper?.apply(enabled: true, around: secondaryPageIndex)
+        }
+        if documentChanged {
+            retargetActiveSearchAfterSplitChange()
         }
     }
 
@@ -1299,24 +1454,52 @@ public final class DocumentTabState: ObservableObject, Identifiable {
 
     // MARK: - Full-Text Search
 
-    /// Searches a private copy of the document off the main thread so typing stays responsive on long
+    public func searchMatchPageNumber(at pageIndex: Int) -> String {
+        thumbnailPageNumber(at: pageIndex, in: searchTargetDocument ?? pdfDocument)
+    }
+
+    private func retargetActiveSearchAfterSplitChange() {
+        if isSearchVisible && !lastSearchedQuery.isEmpty {
+            performSearch(jumpToFirstMatch: false)
+        } else {
+            cancelSearch()
+            searchMatches = []
+            selectedMatchIndex = -1
+            lastSearchedQuery = ""
+            pendingJumpToFirstSearchMatch = false
+            searchTargetIsSecondary = false
+            searchTargetDocument = nil
+        }
+    }
+
+    /// Searches a private copy of the active pane's document off the main thread so typing stays responsive on long
     /// documents; matches arrive in document order and are listed as they are found.
-    public func performSearch() {
+    public func performSearch(jumpToFirstMatch: Bool = false) {
         let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         cancelSearch()
         lastSearchedQuery = trimmed
         searchMatches = []
-        selectedMatchIndex = 0
-        guard !trimmed.isEmpty else { return }
+        selectedMatchIndex = -1
+        pendingJumpToFirstSearchMatch = jumpToFirstMatch
+        guard !trimmed.isEmpty else {
+            searchTargetIsSecondary = false
+            searchTargetDocument = nil
+            return
+        }
 
+        let source = activeThumbnailSource
+        let targetIsSecondary = targetsSecondaryPane
+        searchTargetIsSecondary = targetIsSecondary
+        searchTargetDocument = source.document
         isPageOverviewVisible = false
         isSearching = true
         let generation = searchGeneration
-        let url = documentID.url
-        let password = self.password
+        let url = source.documentID.url
+        let password = source.password
+        let targetDocument = source.document
         searchTask = Task.detached(priority: .userInitiated) { [weak self] in
             guard let document = PDFDocumentLoader.openCopy(of: url, password: password) else {
-                await self?.searchOnMainThread(trimmed, generation: generation)
+                await self?.searchOnMainThread(trimmed, generation: generation, in: targetDocument)
                 return
             }
             var searcher = PDFTextSearcher(query: trimmed, document: document)
@@ -1340,6 +1523,19 @@ public final class DocumentTabState: ObservableObject, Identifiable {
         }
     }
 
+    public func requestJumpToFirstSearchMatch() {
+        if !searchMatches.isEmpty {
+            selectSearchMatch(at: preferredFirstSearchMatchIndex())
+        } else {
+            pendingJumpToFirstSearchMatch = true
+        }
+    }
+
+    private func preferredFirstSearchMatchIndex() -> Int {
+        let activePage = searchTargetIsSecondary ? secondaryPageIndex : currentPageIndex
+        return searchMatches.firstIndex(where: { $0.pageIndex >= activePage }) ?? 0
+    }
+
     private func cancelSearch() {
         searchTask?.cancel()
         searchTask = nil
@@ -1348,21 +1544,23 @@ public final class DocumentTabState: ObservableObject, Identifiable {
     }
 
     private func receiveSearchMatches(_ matches: [PDFTextSearcher.Match], generation: Int) {
-        guard generation == searchGeneration, !matches.isEmpty else { return }
+        guard generation == searchGeneration, !matches.isEmpty,
+              let targetDoc = searchTargetDocument else { return }
         let items = matches.compactMap { match -> SearchMatchItem? in
-            guard let selection = tabSelection(for: match) else { return nil }
+            guard let selection = tabSelection(for: match, in: targetDoc) else { return nil }
             return SearchMatchItem(pageIndex: match.startPage, snippet: match.snippet, selection: selection)
         }
+        guard !items.isEmpty else { return }
         let isFirstBatch = searchMatches.isEmpty
         searchMatches.append(contentsOf: items)
-        if isFirstBatch, let first = searchMatches.first {
-            selectedMatchIndex = 0
-            navigateToPage(first.pageIndex, recordHistory: false)
+        if isFirstBatch && pendingJumpToFirstSearchMatch {
+            pendingJumpToFirstSearchMatch = false
+            selectSearchMatch(at: preferredFirstSearchMatchIndex())
         }
     }
 
     private func receiveOCRSearchMatches(_ matches: [OCRSearchMatch], generation: Int) {
-        guard generation == searchGeneration, !matches.isEmpty else { return }
+        guard generation == searchGeneration, !matches.isEmpty, searchTargetDocument != nil else { return }
         let wasEmpty = searchMatches.isEmpty
         let selectedID = searchMatches.indices.contains(selectedMatchIndex) ? searchMatches[selectedMatchIndex].id : nil
         let nativeKeys = Set(searchMatches.filter { $0.selection != nil }.map { "\($0.pageIndex):\($0.snippet.lowercased())" })
@@ -1382,17 +1580,13 @@ public final class DocumentTabState: ObservableObject, Identifiable {
         guard !additions.isEmpty else { return }
         searchMatches.append(contentsOf: additions)
         searchMatches.sort { $0.pageIndex < $1.pageIndex }
-        if wasEmpty, let first = searchMatches.first {
-            selectedMatchIndex = 0
-            navigateToPage(
-                first.pageIndex,
-                point: first.ocrBounds.first.map { CGPoint(x: $0.minX, y: $0.maxY) },
-                recordHistory: false
-            )
+        if wasEmpty && pendingJumpToFirstSearchMatch {
+            pendingJumpToFirstSearchMatch = false
+            selectSearchMatch(at: preferredFirstSearchMatchIndex())
         } else if let selectedID, let newIndex = searchMatches.firstIndex(where: { $0.id == selectedID }) {
             selectedMatchIndex = newIndex
         } else if selectedMatchIndex >= searchMatches.count {
-            selectedMatchIndex = max(0, searchMatches.count - 1)
+            selectedMatchIndex = searchMatches.count - 1
         }
     }
 
@@ -1403,9 +1597,9 @@ public final class DocumentTabState: ObservableObject, Identifiable {
     }
 
     /// Fallback when the file cannot be reopened (e.g. it was moved after opening)
-    private func searchOnMainThread(_ query: String, generation: Int) {
+    private func searchOnMainThread(_ query: String, generation: Int, in document: PDFDocument) {
         guard generation == searchGeneration else { return }
-        var searcher = PDFTextSearcher(query: query, document: pdfDocument)
+        var searcher = PDFTextSearcher(query: query, document: document)
         var matches: [PDFTextSearcher.Match] = []
         while let match = searcher.next() {
             matches.append(match)
@@ -1414,31 +1608,58 @@ public final class DocumentTabState: ObservableObject, Identifiable {
         finishSearch(generation: generation)
     }
 
-    /// Maps a match found in the private copy back onto this tab's document (same file, same text indices).
-    private func tabSelection(for match: PDFTextSearcher.Match) -> PDFSelection? {
-        guard let startPage = pdfDocument.page(at: match.startPage),
+    /// Maps a match found in the private copy back onto the target document (same file, same text indices).
+    private func tabSelection(for match: PDFTextSearcher.Match, in document: PDFDocument) -> PDFSelection? {
+        guard let startPage = document.page(at: match.startPage),
               let selection = startPage.selection(for: match.startRange) else {
             return nil
         }
         if match.endPage != match.startPage,
-           let endPage = pdfDocument.page(at: match.endPage),
+           let endPage = document.page(at: match.endPage),
            let tail = endPage.selection(for: match.endRange) {
             selection.add(tail)
         }
         return selection
     }
 
+    public func selectSearchMatch(at index: Int) {
+        guard searchMatches.indices.contains(index) else { return }
+        isPageOverviewVisible = false
+        let match = searchMatches[index]
+        let ocrPoint = match.ocrBounds.first.map { CGPoint(x: $0.minX, y: $0.maxY) }
+        if !searchTargetIsSecondary {
+            if !hasRecordedPreSearchOrigin && match.pageIndex != currentPageIndex {
+                let spotPoint = (readingSpot?.pageIndex == currentPageIndex) ? readingSpot?.point : nil
+                backEntries.append(NavigationHistoryEntry(pageIndex: currentPageIndex, point: spotPoint))
+                if backEntries.count > 50 { backEntries.removeFirst() }
+                forwardEntries.removeAll()
+                hasRecordedPreSearchOrigin = true
+            }
+            selectedMatchIndex = index
+            navigateToPage(match.pageIndex, point: ocrPoint, recordHistory: false)
+        } else {
+            selectedMatchIndex = index
+            navigateSecondaryPane(to: match.pageIndex, point: ocrPoint)
+        }
+    }
+
     public func selectNextSearchMatch() {
         guard !searchMatches.isEmpty else { return }
-        selectedMatchIndex = (selectedMatchIndex + 1) % searchMatches.count
-        let match = searchMatches[selectedMatchIndex]
-        navigateToPage(match.pageIndex, recordHistory: false)
+        let nextIndex = selectedMatchIndex < 0
+            ? preferredFirstSearchMatchIndex()
+            : (selectedMatchIndex + 1) % searchMatches.count
+        selectSearchMatch(at: nextIndex)
     }
 
     public func selectPreviousSearchMatch() {
         guard !searchMatches.isEmpty else { return }
-        selectedMatchIndex = (selectedMatchIndex - 1 + searchMatches.count) % searchMatches.count
-        let match = searchMatches[selectedMatchIndex]
-        navigateToPage(match.pageIndex, recordHistory: false)
+        let prevIndex: Int
+        if selectedMatchIndex < 0 {
+            let activePage = searchTargetIsSecondary ? secondaryPageIndex : currentPageIndex
+            prevIndex = searchMatches.lastIndex(where: { $0.pageIndex <= activePage }) ?? (searchMatches.count - 1)
+        } else {
+            prevIndex = (selectedMatchIndex - 1 + searchMatches.count) % searchMatches.count
+        }
+        selectSearchMatch(at: prevIndex)
     }
 }

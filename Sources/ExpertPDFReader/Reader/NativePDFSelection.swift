@@ -157,6 +157,24 @@ enum NativePDFSelection {
         }
         return Result(selection: selection, text: PDFTextCleanup.normalize(text), highlights: highlights)
     }
+
+    /// Returns true only when `windowPoint` is outside the scrollable viewport of `pdfView` along an axis
+    /// that can actually scroll. Prevents macOS `PDFScrollView` sub-pixel false positives where
+    /// `documentView.autoscroll(with:)` reports scrolling even when the pointer is inside the visible page.
+    static func shouldAutoscroll(forWindowPoint windowPoint: NSPoint, in pdfView: PDFView) -> Bool {
+        let local = pdfView.convert(windowPoint, from: nil)
+        let bounds = pdfView.bounds
+        if local.y < bounds.minY || local.y > bounds.maxY {
+            return true
+        }
+        if local.x < bounds.minX || local.x > bounds.maxX,
+           let scrollView = pdfView.documentView?.enclosingScrollView,
+           scrollView.hasHorizontalScroller,
+           let docView = scrollView.documentView {
+            return docView.frame.width > scrollView.contentView.bounds.width + 1
+        }
+        return false
+    }
 }
 
 /// Ordinary pages keep PDFKit tracking. Complex pages use the same native text ranges, with a
@@ -282,6 +300,7 @@ final class NativePDFSelectionTracker {
         }
         if directlyTracking { repair(force: true, finalize: event.type == .leftMouseUp) }
         if event.type == .leftMouseUp {
+            overlay.stopScrolling()
             let wasPlainClick = current.page === current.endPage
                 && hypot(current.endPoint.x - current.point.x, current.endPoint.y - current.point.y) < 2.0
             DispatchQueue.main.async { [weak self] in
@@ -328,6 +347,7 @@ final class NativePDFSelectionTracker {
     func repaintHighlights() { overlay.needsDisplay = true }
 
     func clear() {
+        overlay.stopScrolling()
         gesture = nil
         directlyTracking = false
         overlay.highlights = []
@@ -409,14 +429,41 @@ final class NativePDFSelectionTracker {
         // Local monitoring handles drag/up before these callbacks, and keeps the native responder chain.
         override func mouseDragged(with event: NSEvent) {
             scrollEvent = event
-            guard owner?.pdfView?.documentView?.autoscroll(with: event) == true else { stopScrolling(); return }
+            guard let pdfView = owner?.pdfView,
+                  NativePDFSelection.shouldAutoscroll(forWindowPoint: event.locationInWindow, in: pdfView),
+                  pdfView.documentView?.autoscroll(with: event) == true else {
+                stopScrolling()
+                return
+            }
             if scrollTimer == nil {
                 let timer = Timer(timeInterval: 0.04, repeats: true) { [weak self] _ in
                     MainActor.assumeIsolated {
-                        guard let self else { return }
-                        guard self.window != nil, let event = self.scrollEvent,
-                              self.owner?.pdfView?.documentView?.autoscroll(with: event) == true else { self.stopScrolling(); return }
-                        self.owner?.track(event)
+                        guard let self,
+                              let window = self.window,
+                              let pdfView = self.owner?.pdfView,
+                              (NSEvent.pressedMouseButtons & 1) != 0 else {
+                            self?.stopScrolling()
+                            return
+                        }
+                        let livePoint = window.mouseLocationOutsideOfEventStream
+                        guard NativePDFSelection.shouldAutoscroll(forWindowPoint: livePoint, in: pdfView),
+                              let liveEvent = NSEvent.mouseEvent(
+                                  with: .leftMouseDragged,
+                                  location: livePoint,
+                                  modifierFlags: NSEvent.modifierFlags,
+                                  timestamp: ProcessInfo.processInfo.systemUptime,
+                                  windowNumber: window.windowNumber,
+                                  context: nil,
+                                  eventNumber: 0,
+                                  clickCount: 1,
+                                  pressure: 1
+                              ),
+                              pdfView.documentView?.autoscroll(with: liveEvent) == true else {
+                            self.stopScrolling()
+                            return
+                        }
+                        self.scrollEvent = liveEvent
+                        self.owner?.track(liveEvent)
                     }
                 }
                 RunLoop.main.add(timer, forMode: .common)
@@ -426,7 +473,7 @@ final class NativePDFSelectionTracker {
         override func mouseUp(with event: NSEvent) {
             stopScrolling()
         }
-        private func stopScrolling() {
+        func stopScrolling() {
             scrollTimer?.invalidate()
             scrollTimer = nil
             scrollEvent = nil

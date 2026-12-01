@@ -1927,13 +1927,13 @@ struct ReaderRegressionTests {
                   && jpgHigh.count > jpgLow.count,
                   "JPEG export produces valid JPEG bytes scaled by quality")
 
-            // Odd / Even / Current / Range resolution
-            check(PageExporter.resolvePageIndices(mode: .all, rangeText: "", pageCount: 5, currentPageIndex: 2, resolvePage: identityResolve) == [0, 1, 2, 3, 4]
-                  && PageExporter.resolvePageIndices(mode: .current, rangeText: "", pageCount: 5, currentPageIndex: 2, resolvePage: identityResolve) == [2]
-                  && PageExporter.resolvePageIndices(mode: .odd, rangeText: "", pageCount: 5, currentPageIndex: 2, resolvePage: identityResolve) == [0, 2, 4]
-                  && PageExporter.resolvePageIndices(mode: .even, rangeText: "", pageCount: 5, currentPageIndex: 2, resolvePage: identityResolve) == [1, 3]
-                  && PageExporter.resolvePageIndices(mode: .even, rangeText: "", pageCount: 1, currentPageIndex: 0, resolvePage: identityResolve) == nil,
-                  "resolvePageIndices supports all, current, odd, even, and single-page even edge cases")
+            // Odd / Even / Range resolution (#5: no Current Page; printed-number odd/even alignment)
+            check(PageExporter.PageSelectionMode.allCases == [.all, .odd, .even, .range]
+                  && PageExporter.resolvePageIndices(mode: .all, rangeText: "", pageCount: 5, resolvePage: identityResolve) == [0, 1, 2, 3, 4]
+                  && PageExporter.resolvePageIndices(mode: .odd, rangeText: "", pageCount: 5, resolvePage: identityResolve) == [0, 2, 4]
+                  && PageExporter.resolvePageIndices(mode: .even, rangeText: "", pageCount: 5, resolvePage: identityResolve) == [1, 3]
+                  && PageExporter.resolvePageIndices(mode: .even, rangeText: "", pageCount: 1, resolvePage: identityResolve) == nil,
+                  "resolvePageIndices supports all, odd, even, and single-page even edge cases without Current Page")
 
             // Multi-page image folder export, unique folder numbering, and Finder tags
             let p0 = tab.pdfDocument.page(at: 0)!
@@ -2022,6 +2022,11 @@ struct ReaderRegressionTests {
                 ("按页数", "Page Count", []),
                 ("筛选目录…", "Filter outline…", []),
                 ("没有匹配的章节", "No Matching Sections", []),
+                ("包含高亮与笔记", "Include Highlights & Notes", []),
+                ("筛选书签与批注…", "Filter bookmarks & notes…", []),
+                ("筛选文字或页码…", "Filter text or page…", []),
+                ("没有匹配的书签或批注", "No Matching Bookmarks or Notes", []),
+                ("可按关键词、页码（如 12、p12、10-20）或颜色筛选", "Filter by keyword, page (e.g. 12, p12, 10-20), or color", []),
                 ("文档信息…", "Document Info…", []),
                 ("文档信息", "Document Info", []),
                 ("元数据", "Metadata", []),
@@ -2871,57 +2876,50 @@ struct ReaderRegressionTests {
             let bmDocID = bmTab.documentID
             bmTab.undoManager.groupsByEvent = false
 
-            let upperPoint = CGPoint(x: 72, y: 640)
-            let lowerPoint = CGPoint(x: 72, y: 180)
+            let spot1 = CGPoint(x: 72, y: 180)
+            let spot2 = CGPoint(x: 72, y: 640)
             bmTab.undoManager.beginUndoGrouping()
-            let lowerBM = bmStore.addBookmark(pageIndex: 1, title: "Lower Equation", point: lowerPoint, in: bmDocID, undoManager: bmTab.undoManager)
+            let bm1 = bmStore.addBookmark(pageIndex: 1, title: "Lower Equation", point: spot1, in: bmDocID, undoManager: bmTab.undoManager)
             bmTab.undoManager.endUndoGrouping()
             bmTab.undoManager.beginUndoGrouping()
-            let upperBM = bmStore.addBookmark(pageIndex: 1, title: "Upper Theorem", point: upperPoint, in: bmDocID, undoManager: bmTab.undoManager)
+            let bm2 = bmStore.addBookmark(pageIndex: 2, title: "Next Chapter", point: spot2, in: bmDocID, undoManager: bmTab.undoManager)
             bmTab.undoManager.endUndoGrouping()
             bmTab.undoManager.beginUndoGrouping()
-            let wholePageBM = bmStore.addBookmark(pageIndex: 1, title: "Whole Page", point: nil, in: bmDocID, undoManager: bmTab.undoManager)
+            let bm0 = bmStore.addBookmark(pageIndex: 0, title: "Cover Spot", point: nil, in: bmDocID, undoManager: bmTab.undoManager)
             bmTab.undoManager.endUndoGrouping()
 
-            let pageOneBMs = bmStore.bookmarks(for: bmDocID).filter { $0.pageIndex == 1 }
-            check(pageOneBMs.map(\.id) == [wholePageBM.id, upperBM.id, lowerBM.id],
-                  "bookmarks sort whole-page first then top-to-bottom within a page")
-            check(bmTab.bookmarkRegionLabel(for: upperBM) == "Top"
-                  && bmTab.bookmarkRegionLabel(for: lowerBM) == "Bottom",
-                  "bookmarkRegionLabel classifies vertical page regions cleanly")
+            check(bmStore.bookmarks(for: bmDocID).map(\.id) == [bm0.id, bm1.id, bm2.id],
+                  "bookmarks sort cleanly by page index across the document")
+
+            // Enforces at most 1 bookmark per page even at distant points on the same page
+            let distantSamePage = bmStore.addBookmark(pageIndex: 1, title: "Different Spot On Page 1", point: CGPoint(x: 72, y: 700), in: bmDocID)
+            check(distantSamePage.id == bm1.id && bmStore.bookmarks(for: bmDocID).filter({ $0.pageIndex == 1 }).count == 1,
+                  "addBookmark enforces at most 1 bookmark per page while keeping position memory")
 
             bmTab.undoManager.beginUndoGrouping()
-            bmStore.renameBookmark(id: upperBM.id, newTitle: "Renamed Theorem", in: bmDocID, undoManager: bmTab.undoManager)
+            bmStore.renameBookmark(id: bm1.id, newTitle: "Renamed Equation", in: bmDocID, undoManager: bmTab.undoManager)
             bmTab.undoManager.endUndoGrouping()
-            check(bmStore.bookmarks(for: bmDocID).first(where: { $0.id == upperBM.id })?.title == "Renamed Theorem"
+            check(bmStore.bookmarks(for: bmDocID).first(where: { $0.id == bm1.id })?.title == "Renamed Equation"
                   && bmTab.undoManager.undoActionName == "Rename Bookmark",
                   "renameBookmark updates title and records Undo action name")
             bmTab.undoManager.undo()
-            check(bmStore.bookmarks(for: bmDocID).first(where: { $0.id == upperBM.id })?.title == "Upper Theorem",
+            check(bmStore.bookmarks(for: bmDocID).first(where: { $0.id == bm1.id })?.title == "Lower Equation",
                   "undoing renameBookmark restores original title")
             bmTab.undoManager.redo()
-            check(bmStore.bookmarks(for: bmDocID).first(where: { $0.id == upperBM.id })?.title == "Renamed Theorem",
+            check(bmStore.bookmarks(for: bmDocID).first(where: { $0.id == bm1.id })?.title == "Renamed Equation",
                   "redoing renameBookmark reapplies new title")
 
-            bmTab.navigateToBookmark(lowerBM)
+            bmTab.navigateToBookmark(bm1)
             check(bmTab.currentPageIndex == 1
-                  && bmTab.activeBookmarkID == lowerBM.id
-                  && bmTab.bookmarkPulseTarget?.point == lowerPoint,
+                  && bmTab.activeBookmarkID == bm1.id
+                  && bmTab.bookmarkPulseTarget?.point == spot1,
                   "navigateToBookmark jumps to page, selects bookmark, and pulses destination point")
-
-            let dupSpot1 = bmStore.addBookmark(pageIndex: 1, title: "Dup Spot", point: CGPoint(x: 72, y: 180), in: bmDocID)
-            let dupSpot2 = bmStore.addBookmark(pageIndex: 1, title: "Should Deduplicate", point: CGPoint(x: 72, y: 196), in: bmDocID)
-            check(dupSpot1.id == lowerBM.id && dupSpot2.id == lowerBM.id,
-                  "addBookmark deduplicates repeated adds near the same in-page spot")
-            let dupWhole = bmStore.addBookmark(pageIndex: 1, title: "Duplicate Whole", point: nil, in: bmDocID)
-            check(dupWhole.id == wholePageBM.id,
-                  "addBookmark deduplicates repeated whole-page bookmarks on the same page")
 
             bmTab.undoManager.beginUndoGrouping()
             bmStore.toggleBookmark(pageIndex: 1, in: bmDocID, undoManager: bmTab.undoManager)
             bmTab.undoManager.endUndoGrouping()
             check(bmStore.bookmarks(for: bmDocID).filter { $0.pageIndex == 1 }.isEmpty,
-                  "toggleBookmark clears all bookmarks on the page in one click")
+                  "toggleBookmark removes the single bookmark on that page cleanly")
 
             // Text Highlights: creation, sorting, deduplication, navigation, color Undo/Redo, deletion, persistence & rename migration
             let hlSourceURL = try fixture("HighlightSource")
@@ -3081,6 +3079,740 @@ struct ReaderRegressionTests {
                 }
             } else {
                 check(false, "Could not create synthetic arXiv PDF page")
+            }
+
+            // 11. EPR 0.10.0 review fixes regression suite (#1, #3, #7, #9, #10, #11)
+            // (#1 & #10) Lazy spec-based image export + cancellation propagates into detached export tasks
+            do {
+                let exportURL = try fixture("LazyBatchExport")
+                let exportStore = freshStore()
+                guard let exportTab = exportStore.openDocument(at: exportURL, interactive: false) else {
+                    check(false, "open LazyBatchExport fixture")
+                    throw CancellationError()
+                }
+                let specs = (0..<exportTab.pageCount).compactMap { idx -> PageExporter.ImageExportSpec? in
+                    guard let page = exportTab.pdfDocument.page(at: idx) else { return nil }
+                    return PageExporter.ImageExportSpec(
+                        pageIndex: idx,
+                        label: exportTab.displayPageNumber(at: idx),
+                        cropBox: SpreadAlignment.unalignedCropBox(for: page, at: idx, in: exportTab.pdfDocument),
+                        rotation: idx == 1 ? 90 : page.rotation
+                    )
+                }
+                let lazyDest = root.appendingPathComponent("LazyExport.png")
+                let lazyFolder = try await PageExporter.writeMultiPageImages(
+                    from: exportURL,
+                    password: nil,
+                    specs: specs,
+                    destinationURL: lazyDest,
+                    resolution: .dpi144,
+                    format: .png,
+                    jpegQuality: 0.85,
+                    totalPages: exportTab.pageCount
+                )
+                let lazyFiles = (try? FileManager.default.contentsOfDirectory(atPath: lazyFolder.path).sorted()) ?? []
+                let rotatedData = try Data(contentsOf: lazyFolder.appendingPathComponent("LazyExport - 02.png"))
+                let rotatedRep = NSBitmapImageRep(data: rotatedData)
+                check(lazyFiles == ["LazyExport - 01.png", "LazyExport - 02.png", "LazyExport - 03.png", "LazyExport - 04.png"]
+                      && rotatedRep != nil
+                      && rotatedRep!.pixelsWide > rotatedRep!.pixelsHigh,
+                      "#10 lazy off-thread multi-page image export writes all PNGs with per-page rotation")
+
+                let singleSpec = PageExporter.PageSpec(
+                    index: 0,
+                    cropBox: specs[0].cropBox,
+                    rotation: 0
+                )
+                let singleJPEG = try PageExporter.renderImageData(
+                    from: exportURL,
+                    password: nil,
+                    spec: singleSpec,
+                    resolution: .dpi144,
+                    format: .jpeg,
+                    jpegQuality: 0.85
+                )
+                check(NSBitmapImageRep(data: singleJPEG) != nil,
+                      "#10 lazy off-thread single-page renderImageData produces valid JPEG bytes")
+
+                // Cancel after page 1 of spec-based export
+                let cancelSpecDest = root.appendingPathComponent("CancelSpecExport.png")
+                let expectedSpecCancelFolder = root.appendingPathComponent("CancelSpecExport")
+                var specProgressCalls = 0
+                var specTaskRef: Task<URL, Error>?
+                let specTask = Task {
+                    try await PageExporter.writeMultiPageImages(
+                        from: exportURL,
+                        password: nil,
+                        specs: specs,
+                        destinationURL: cancelSpecDest,
+                        resolution: .dpi144,
+                        format: .png,
+                        jpegQuality: 0.85,
+                        totalPages: exportTab.pageCount
+                    ) { completed, _ in
+                        specProgressCalls = completed
+                        specTaskRef?.cancel()
+                    }
+                }
+                specTaskRef = specTask
+                var didThrowCancel = false
+                do {
+                    _ = try await specTask.value
+                } catch is CancellationError {
+                    didThrowCancel = true
+                }
+                check(didThrowCancel && specProgressCalls == 1 && !FileManager.default.fileExists(atPath: expectedSpecCancelFolder.path),
+                      "#1 cancelling spec-based multi-page image export stops early and removes folder")
+
+                // Cancel after page 1 of snapshot-based export
+                let snapItems = try specs.map { spec -> PageExporter.ImageExportItem in
+                    let page = exportTab.pdfDocument.page(at: spec.pageIndex)!
+                    return PageExporter.ImageExportItem(
+                        pageIndex: spec.pageIndex,
+                        label: spec.label,
+                        snapshot: try PageImageClipboard.snapshot(of: page)
+                    )
+                }
+                let cancelItemDest = root.appendingPathComponent("CancelItemExport.png")
+                let expectedItemCancelFolder = root.appendingPathComponent("CancelItemExport")
+                var itemProgressCalls = 0
+                var itemTaskRef: Task<URL, Error>?
+                let itemTask = Task {
+                    try await PageExporter.writeMultiPageImages(
+                        items: snapItems,
+                        destinationURL: cancelItemDest,
+                        resolution: .dpi144,
+                        format: .png,
+                        jpegQuality: 0.85,
+                        totalPages: exportTab.pageCount
+                    ) { completed, _ in
+                        itemProgressCalls = completed
+                        itemTaskRef?.cancel()
+                    }
+                }
+                itemTaskRef = itemTask
+                var itemDidCancel = false
+                do {
+                    _ = try await itemTask.value
+                } catch is CancellationError {
+                    itemDidCancel = true
+                }
+                check(itemDidCancel && itemProgressCalls == 1 && !FileManager.default.fileExists(atPath: expectedItemCancelFolder.path),
+                      "#1 cancelling snapshot-based multi-page image export stops early and removes folder")
+            }
+
+            // (#3 & #7) Split View active pane targets & non-interrupting search + Back history
+            do {
+                let primarySearchURL = try fixture("SearchPrimary")
+                let secondarySearchURL = root.appendingPathComponent("SearchSecondary.pdf")
+                do {
+                    var box = CGRect(x: 0, y: 0, width: 600, height: 800)
+                    let ctx = CGContext(secondarySearchURL as CFURL, mediaBox: &box, nil)!
+                    for pageIdx in 0..<4 {
+                        ctx.beginPDFPage(nil)
+                        NSGraphicsContext.saveGraphicsState()
+                        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+                        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 14)]
+                        let text = pageIdx == 2
+                            ? "Secondary pane contains NebulaToken on page three."
+                            : "Secondary filler text on page \(pageIdx + 1)."
+                        (text as NSString).draw(at: CGPoint(x: 60, y: 500), withAttributes: attrs)
+                        NSGraphicsContext.restoreGraphicsState()
+                        ctx.endPDFPage()
+                    }
+                    ctx.closePDF()
+                }
+
+                let splitStore = freshStore()
+                let splitTab = splitStore.openDocument(at: primarySearchURL, interactive: false)!
+                splitTab.navigateToPage(3, point: CGPoint(x: 50, y: 420), recordHistory: false)
+                splitTab.readingSpot = DocumentTabState.ReadingSpot(pageIndex: 3, point: CGPoint(x: 50, y: 420))
+                check(splitTab.backStack.isEmpty, "setup for search history check starts with clean backStack")
+
+                // Live typing search does not interrupt current reading position
+                splitTab.searchQuery = "complete paragraph"
+                splitTab.performSearch(jumpToFirstMatch: false)
+                for _ in 0..<40 where splitTab.isSearching || splitTab.searchMatches.isEmpty {
+                    try? await Task.sleep(nanoseconds: 25_000_000)
+                }
+                check(splitTab.searchMatches.count == 4
+                      && splitTab.selectedMatchIndex == -1
+                      && splitTab.currentPageIndex == 3
+                      && splitTab.backStack.isEmpty,
+                      "#7 live search finds matches without moving off current reading page")
+
+                splitTab.selectNextSearchMatch()
+                check(splitTab.selectedMatchIndex == 3
+                      && splitTab.currentPageIndex == 3,
+                      "#7 stepping forward on page 3 prefers match on current page first")
+                splitTab.selectNextSearchMatch()
+                check(splitTab.selectedMatchIndex == 0
+                      && splitTab.currentPageIndex == 0
+                      && splitTab.backStack == [3],
+                      "#7 jumping to a search match records pre-search reading page in backStack")
+                splitTab.selectNextSearchMatch()
+                check(splitTab.selectedMatchIndex == 1
+                      && splitTab.backStack == [3],
+                      "#7 stepping through additional search matches does not duplicate backStack entries")
+
+                splitTab.endSearch()
+                splitTab.goBack()
+                check(splitTab.currentPageIndex == 3
+                      && splitTab.pageJumpScrollSpot?.point == CGPoint(x: 50, y: 420),
+                      "#7 closing search allows ⌘[ Back to return to exact pre-search spot")
+
+                // Split view targeting: Share, Search, Bookmark & Highlight navigation follow secondary pane
+                splitTab.splitMode = .vertical
+                splitTab.setSecondaryDocument(url: secondarySearchURL)
+                splitTab.activatePane(isSecondary: true)
+                check(splitTab.activeSharingURL == secondarySearchURL,
+                      "#3 activeSharingURL tracks active secondary split pane document")
+
+                splitTab.searchQuery = "NebulaToken"
+                splitTab.performSearch(jumpToFirstMatch: true)
+                for _ in 0..<40 where splitTab.isSearching || splitTab.searchMatches.isEmpty {
+                    try? await Task.sleep(nanoseconds: 25_000_000)
+                }
+                check(splitTab.searchTargetIsSecondary
+                      && splitTab.searchTargetDocument === splitTab.secondaryPDFDocument
+                      && splitTab.searchMatches.count == 1
+                      && splitTab.secondaryPageIndex == 2
+                      && splitTab.currentPageIndex == 3,
+                      "#3 search targets active secondary split pane without altering primary page")
+
+                let secDocID = DocumentID(url: secondarySearchURL)
+                let secBM = splitStore.addBookmark(
+                    pageIndex: 1,
+                    title: "Sec Spot",
+                    point: CGPoint(x: 120, y: 640),
+                    in: secDocID,
+                    undoManager: splitTab.undoManager
+                )
+                splitTab.navigateToBookmark(secBM, inSecondaryPane: true)
+                check(splitTab.secondaryPageIndex == 1
+                      && splitTab.secondaryPageJumpPoint == CGPoint(x: 120, y: 640)
+                      && splitTab.secondaryBookmarkPulseTarget?.pageIndex == 1
+                      && splitTab.currentPageIndex == 3,
+                      "#3 navigating bookmark with secondary pane active moves secondary pane")
+
+                let secHL = splitStore.addHighlights(
+                    drafts: [(pageIndex: 3, text: "Filler", rects: [CGRect(x: 60, y: 495, width: 140, height: 16)])],
+                    color: .blue,
+                    in: secDocID,
+                    undoManager: splitTab.undoManager
+                )
+                splitTab.navigateToHighlight(secHL[0], inSecondaryPane: true)
+                check(splitTab.secondaryPageIndex == 3 && splitTab.currentPageIndex == 3,
+                      "#3 navigating highlight with secondary pane active moves secondary pane")
+
+                splitTab.splitMode = .disabled
+                check(!splitTab.searchTargetIsSecondary && splitTab.searchMatches.isEmpty,
+                      "#3 disabling split view clears stale secondary-pane search state")
+            }
+
+            // (#9) Floating highlight bar included in ThemedPDFView custom accessibility tree
+            do {
+                let axURL = try fixture("FloatingBarAX")
+                let axDoc = PDFDocument(url: axURL)!
+                let axView = ThemedPDFView(frame: CGRect(x: 0, y: 0, width: 640, height: 800))
+                axView.document = axDoc
+                axView.displayMode = .singlePage
+                axView.autoScales = true
+                axView.installFloatingSelectionBar()
+
+                let axWindow = NSWindow(
+                    contentRect: axView.frame,
+                    styleMask: [.titled, .closable],
+                    backing: .buffered,
+                    defer: false
+                )
+                axWindow.isReleasedWhenClosed = false
+                axWindow.contentView = axView
+                axWindow.orderFront(nil)
+                defer { axWindow.orderOut(nil) }
+                PDFContentAccessibility.routeHitTesting(in: axWindow)
+
+                let anchorRect = CGRect(x: 120, y: 420, width: 180, height: 18)
+                axView.floatingSelectionBar.present(mode: .selection, isDarkUI: false, anchorRectInPDFView: anchorRect)
+                let visibleChildren = axView.accessibilityChildren() ?? []
+                check(visibleChildren.contains(where: { ($0 as AnyObject) === axView.floatingSelectionBar }),
+                      "#9 visible floatingSelectionBar is included in custom accessibilityChildren")
+
+                let barCenterInWin = axView.floatingSelectionBar.convert(
+                    CGPoint(x: axView.floatingSelectionBar.bounds.midX, y: axView.floatingSelectionBar.bounds.midY),
+                    to: nil
+                )
+                let barScreenPt = axWindow.convertPoint(toScreen: barCenterInWin)
+                let axHit = axView.accessibilityHitTest(barScreenPt) as AnyObject?
+                let winHit = axWindow.accessibilityHitTest(barScreenPt) as AnyObject?
+                let barButtons = (axView.floatingSelectionBar.accessibilityChildren() ?? []).compactMap { $0 as? NSButton }
+                let firstBtnPoint = barButtons.first.map { btn -> CGPoint in
+                    let inWin = btn.convert(CGPoint(x: btn.bounds.midX, y: btn.bounds.midY), to: nil)
+                    return axWindow.convertPoint(toScreen: inWin)
+                }
+                let btnHit = firstBtnPoint.flatMap { axWindow.accessibilityHitTest($0) as AnyObject? }
+                let isBarHit: (AnyObject?) -> Bool = { hit in
+                    guard let hit, !(hit is PDFContentAccessibility.GeometryElement) else { return false }
+                    if let view = hit as? NSView {
+                        return view === axView.floatingSelectionBar || view.isDescendant(of: axView.floatingSelectionBar)
+                    }
+                    var current: AnyObject? = hit
+                    var depth = 0
+                    while let obj = current, depth < 10 {
+                        if let view = obj as? NSView,
+                           view === axView.floatingSelectionBar || view.isDescendant(of: axView.floatingSelectionBar) {
+                            return true
+                        }
+                        guard let nsObj = obj as? NSObject,
+                              nsObj.responds(to: #selector(NSView.accessibilityParent)) else { break }
+                        current = nsObj.perform(#selector(NSView.accessibilityParent))?.takeUnretainedValue()
+                        depth += 1
+                    }
+                    return false
+                }
+                check(!barButtons.isEmpty
+                      && barButtons.allSatisfy { !($0.accessibilityLabel() ?? "").isEmpty }
+                      && isBarHit(axHit) && isBarHit(winHit) && isBarHit(btnHit),
+                      "#9 floatingSelectionBar exposes labeled button controls and accessibilityHitTest resolves inside the bar")
+
+                axView.floatingSelectionBar.dismiss()
+                let hiddenChildren = axView.accessibilityChildren() ?? []
+                check(!hiddenChildren.contains(where: { ($0 as AnyObject) === axView.floatingSelectionBar }),
+                      "#9 dismissed floatingSelectionBar is excluded from accessibilityChildren")
+            }
+
+            // (#11) Per-page highlight overlay index + per-document incremental persistence & legacy migration
+            do {
+                let overlay = PDFHighlightOverlay(pdfView: PDFView(frame: CGRect(x: 0, y: 0, width: 400, height: 400)))
+                let h0 = HighlightItem(pageIndex: 0, text: "Page 0", color: .yellow, rects: [CGRect(x: 10, y: 10, width: 50, height: 12)])
+                let h2 = HighlightItem(pageIndex: 2, text: "Page 2", color: .green, rects: [CGRect(x: 10, y: 20, width: 50, height: 12)])
+                overlay.update(highlights: [h0, h2], theme: .day)
+                check(overlay.highlights(onPage: 0) == [h0]
+                      && overlay.highlights(onPage: 1).isEmpty
+                      && overlay.highlights(onPage: 2) == [h2],
+                      "#11 PDFHighlightOverlay indexes highlights per page")
+
+                // Legacy single-blob migration
+                let docAURL = try fixture("MigDocA")
+                let docBURL = try fixture("MigDocB")
+                let docAID = DocumentID(url: docAURL)
+                let docBID = DocumentID(url: docBURL)
+                let legacyHL = [
+                    docAID.normalizedPath: [h0],
+                    docBID.normalizedPath: [h2]
+                ]
+                let legacyBM = [
+                    docAID.normalizedPath: [BookmarkItem(pageIndex: 0, title: "Legacy A")]
+                ]
+                defaults.removePersistentDomain(forName: domain)
+                defaults.set(try JSONEncoder().encode(legacyHL), forKey: "expertPDFReader.highlights")
+                defaults.set(try JSONEncoder().encode(legacyBM), forKey: "expertPDFReader.Bookmarks")
+
+                let migratedStore = AppStore()
+                check(migratedStore.highlights(for: docAID).count == 1
+                      && migratedStore.highlights(for: docBID).count == 1
+                      && migratedStore.bookmarks(for: docAID).map(\.title) == ["Legacy A"]
+                      && (defaults.dictionary(forKey: "expertPDFReader.highlights") as? [String: Data])?.count == 2
+                      && (defaults.dictionary(forKey: "expertPDFReader.Bookmarks") as? [String: Data])?.count == 1,
+                      "#11 AppStore migrates legacy blob annotations into per-document dictionary storage")
+
+                let rawDictBefore = defaults.dictionary(forKey: "expertPDFReader.highlights") as? [String: Data]
+                let docBBytesBefore = rawDictBefore?[docBID.normalizedPath]
+                migratedStore.updateHighlightNote(id: h0.id, note: "Incremental edit", in: docAID)
+                let rawDictAfter = defaults.dictionary(forKey: "expertPDFReader.highlights") as? [String: Data]
+                let docBBytesAfter = rawDictAfter?[docBID.normalizedPath]
+                let reloadedIncremental = AppStore()
+                check(docBBytesBefore != nil
+                      && docBBytesBefore == docBBytesAfter
+                      && reloadedIncremental.highlights(for: docAID).first?.note == "Incremental edit",
+                      "#11 editing one document's highlights leaves other documents' encoded bytes untouched")
+            }
+
+            // 12. EPR 0.10.0 review feature & UX enhancements (#2, #4, #5, #6, #8)
+            // (#2) PDF export embeds standard PDF highlight annotations + attached notes when enabled
+            do {
+                let annExportURL = try fixture("AnnotatedExport")
+                let annDoc = PDFDocument(url: annExportURL)!
+                let p0 = annDoc.page(at: 0)!
+                let p1 = annDoc.page(at: 1)!
+                let r1 = CGRect(x: 50, y: 500, width: 200, height: 16)
+                let r2 = CGRect(x: 50, y: 480, width: 140, height: 16)
+                let hlWithNote = HighlightItem(pageIndex: 0, text: "First highlight", color: .blue, rects: [r1, r2], note: "Important note")
+                let hlNoNote = HighlightItem(pageIndex: 1, text: "Second highlight", color: .pink, rects: [CGRect(x: 60, y: 450, width: 180, height: 15)])
+                let exportSpecs = [
+                    PageExporter.PageSpec(index: 0, cropBox: p0.bounds(for: .cropBox), rotation: 0),
+                    PageExporter.PageSpec(index: 1, cropBox: p1.bounds(for: .cropBox), rotation: 0),
+                ]
+                let annotatedBytes = try PageExporter.pdfData(
+                    from: annExportURL,
+                    password: nil,
+                    specs: exportSpecs,
+                    highlights: [hlWithNote, hlNoNote]
+                )
+                let exportedDoc = PDFDocument(data: annotatedBytes)!
+                let annPage0 = exportedDoc.page(at: 0)?.annotations ?? []
+                let annPage1 = exportedDoc.page(at: 1)?.annotations ?? []
+                let quadCount0 = annPage0.first?.quadrilateralPoints?.count ?? 0
+                check(annPage0.count == 1
+                      && annPage0[0].type == "Highlight"
+                      && annPage0[0].contents == "Important note"
+                      && quadCount0 == 8
+                      && annPage1.count == 1
+                      && annPage1[0].type == "Highlight"
+                      && annPage1[0].contents == nil,
+                      "#2 PDF export writes standard Highlight annotations, multi-line quad points, and notes")
+
+                let cleanBytes = try PageExporter.pdfData(from: annExportURL, password: nil, specs: exportSpecs, highlights: [])
+                let cleanDoc = PDFDocument(data: cleanBytes)!
+                check((cleanDoc.page(at: 0)?.annotations.isEmpty == true)
+                      && (cleanDoc.page(at: 1)?.annotations.isEmpty == true),
+                      "#2 PDF export with annotations unchecked keeps exported PDF free of highlight annotations")
+            }
+
+            // (#4) Legacy multi-bookmarks on the same page are deduplicated cleanly on load
+            do {
+                let dedupURL = try fixture("BookmarkDedup")
+                let dedupDocID = DocumentID(url: dedupURL)
+                let bmOld = BookmarkItem(pageIndex: 1, title: "Page 2", point: CGPoint(x: 40, y: 200))
+                let bmCustom = BookmarkItem(pageIndex: 1, title: "Custom Section", point: CGPoint(x: 40, y: 600))
+                let bmOther = BookmarkItem(pageIndex: 2, title: "Page 3", point: nil)
+                let blob = try JSONEncoder().encode([dedupDocID.normalizedPath: [bmOld, bmCustom, bmOther]])
+                defaults.removePersistentDomain(forName: domain)
+                defaults.set(blob, forKey: "expertPDFReader.Bookmarks")
+                let dedupStore = AppStore()
+                let loadedBMs = dedupStore.bookmarks(for: dedupDocID)
+                check(loadedBMs.count == 2
+                      && loadedBMs.first(where: { $0.pageIndex == 1 })?.id == bmCustom.id
+                      && dedupStore.nearbyBookmark(pageIndex: 1, point: CGPoint(x: 40, y: 120), in: dedupDocID)?.id == bmCustom.id,
+                      "#4 loading legacy duplicate page bookmarks deduplicates to at most 1 per page preserving custom title & point")
+            }
+
+            // (#5) Odd/Even export uses printed book page numbers when available
+            do {
+                // 6 pages: cover "(1)" + printed "1"..."5"
+                let labels = ["(1)", "1", "2", "3", "4", "5"]
+                let resolveBook: (String) -> Int? = { raw in
+                    guard let n = Int(raw), (1...5).contains(n) else { return nil }
+                    return n
+                }
+                let oddIndices = PageExporter.resolvePageIndices(
+                    mode: .odd,
+                    rangeText: "",
+                    pageCount: labels.count,
+                    usesBookNumbers: true,
+                    labelForPage: { labels[$0] },
+                    resolvePage: resolveBook
+                )
+                let evenIndices = PageExporter.resolvePageIndices(
+                    mode: .even,
+                    rangeText: "",
+                    pageCount: labels.count,
+                    usesBookNumbers: true,
+                    labelForPage: { labels[$0] },
+                    resolvePage: resolveBook
+                )
+                let parsedOdd = PageRangeParser.parse("1, 3, 5", pageCount: labels.count, resolvePage: resolveBook)
+                check(oddIndices == [1, 3, 5]
+                      && oddIndices == parsedOdd
+                      && evenIndices == [2, 4],
+                      "#5 odd/even export uses printed book numbers matching 1, 3, 5 range input")
+            }
+
+            // (#6) Multi-window & Split View session restoration
+            do {
+                let winPrimaryA = try fixture("WinPrimaryA")
+                let winPrimaryB = try fixture("WinPrimaryB")
+                let winDetachedA = try fixture("WinDetachedA")
+                let winDetachedB = try fixture("WinDetachedB")
+                let winCompare = try fixture("WinCompare")
+
+                let multiStore = freshStore()
+                let pTabA = multiStore.openDocument(at: winPrimaryA, interactive: false)!
+                let pTabB = multiStore.openDocument(at: winPrimaryB, interactive: false)!
+                let dTabA = multiStore.openDocument(at: winDetachedA, interactive: false)!
+                let dTabB = multiStore.openDocument(at: winDetachedB, interactive: false)!
+
+                let pGroupID = multiStore.createTabGroup(name: "PrimaryGroup", containing: pTabA.id)!
+                multiStore.moveTab(pTabB.id, intoGroup: pGroupID)
+
+                // Configure split view on pTabA comparing winCompare
+                pTabA.splitMode = .vertical
+                pTabA.setSecondaryDocument(url: winCompare)
+                pTabA.navigateSecondaryPane(to: 2)
+                pTabA.isSplitSwapped = true
+                pTabA.syncScrollAndZoom = true
+                pTabA.splitDividerFractions[.vertical] = 0.42
+                pTabA.isLeftSidebarVisible = false
+                pTabA.activeSidebarTab = .bookmarks
+
+                // Detach dTabA into a second window and move dTabB there with its own split view
+                let detachedSession = multiStore.detachTabToNewWindow(id: dTabA.id, from: multiStore.primarySession.id)!
+                multiStore.moveTab(id: dTabB.id, from: multiStore.primarySession.id, to: detachedSession.id)
+                _ = multiStore.createTabGroup(name: "DetachedGroup", containing: dTabB.id, in: detachedSession.id)
+                dTabA.splitMode = .horizontal
+                dTabA.navigateSecondaryPane(to: 3)
+                dTabA.splitDividerFractions[.horizontal] = 0.62
+                detachedSession.selectedTabID = dTabA.id
+                multiStore.activateWindowSession(detachedSession.id)
+                multiStore.saveSession()
+
+                // Close test UI windows before restoring headless copy
+                multiStore.beginTermination()
+                for s in multiStore.detachedSessions { s.nsWindow?.close() }
+
+                let restoredMulti = AppStore()
+                let rPrimaryDocs = restoredMulti.primarySession.tabs.compactMap { tab -> DocumentTabState? in
+                    if case .document(let state) = tab { return state }
+                    return nil
+                }
+                let rDetached = restoredMulti.detachedSessions.first
+                let rDetachedDocs = rDetached?.tabs.compactMap { tab -> DocumentTabState? in
+                    if case .document(let state) = tab { return state }
+                    return nil
+                } ?? []
+                let rPrimaryA = rPrimaryDocs.first(where: { $0.documentID == pTabA.documentID })
+                let rDetachedA = rDetachedDocs.first(where: { $0.documentID == dTabA.documentID })
+
+                check(restoredMulti.detachedSessions.count == 1
+                      && rPrimaryDocs.map(\.documentID) == [pTabA.documentID, pTabB.documentID]
+                      && restoredMulti.primarySession.tabGroups.map(\.name) == ["PrimaryGroup"]
+                      && rDetachedDocs.map(\.documentID) == [dTabB.documentID, dTabA.documentID]
+                      && rDetached?.tabGroups.map(\.name) == ["DetachedGroup"]
+                      && rDetached?.selectedTabID == rDetachedA?.id
+                      && restoredMulti.activeWindowSessionID == rDetached?.id,
+                      "#6 session restore preserves multiple windows, tab groups, and active window selection")
+
+                check(rPrimaryA?.splitMode == .vertical
+                      && rPrimaryA?.secondaryDocumentURL.map { DocumentID(url: $0) } == DocumentID(url: winCompare)
+                      && rPrimaryA?.secondaryPageIndex == 2
+                      && rPrimaryA?.isSplitSwapped == true
+                      && rPrimaryA?.syncScrollAndZoom == true
+                      && abs((rPrimaryA?.splitDividerFractions[.vertical] ?? 0) - 0.42) < 0.01
+                      && rPrimaryA?.isLeftSidebarVisible == false
+                      && rPrimaryA?.activeSidebarTab == .bookmarks
+                      && rDetachedA?.splitMode == .horizontal
+                      && rDetachedA?.secondaryPDFDocument === rDetachedA?.pdfDocument
+                      && rDetachedA?.secondaryPageIndex == 3
+                      && abs((rDetachedA?.splitDividerFractions[.horizontal] ?? 0) - 0.62) < 0.01,
+                      "#6 session restore preserves split-view document, direction, page, swap, sync, divider fraction, and sidebar state")
+            }
+
+            // (#8) Bookmark & annotation filtering with smart page-number lookup
+            do {
+                let labels = ["(1)", "1", "2", "3", "4", "5", "15"]
+                let resolveFilterPage: (String) -> Int? = { raw in
+                    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.hasPrefix("("), trimmed.hasSuffix(")"), trimmed.count > 2,
+                       let pos = Int(trimmed.dropFirst().dropLast()), (1...labels.count).contains(pos) {
+                        return pos - 1
+                    }
+                    if let n = Int(trimmed) {
+                        return labels.firstIndex(of: String(n))
+                    }
+                    return nil
+                }
+                let matchesHL5 = { (q: String) in
+                    BookmarkAnnotationFilter.matches(
+                        query: q,
+                        pageIndex: 5, // printed "5", physical 6
+                        pageLabel: "5",
+                        pageCount: labels.count,
+                        resolvePage: resolveFilterPage,
+                        highlightText: "Neural scaling laws theorem",
+                        highlightNote: "Key equation note",
+                        highlightColor: .yellow,
+                        isBookmark: false
+                    )
+                }
+                let matchesBM15 = { (q: String) in
+                    BookmarkAnnotationFilter.matches(
+                        query: q,
+                        pageIndex: 6, // printed "15", physical 7
+                        pageLabel: "15",
+                        pageCount: labels.count,
+                        resolvePage: resolveFilterPage,
+                        bookmarkTitle: "Conclusion",
+                        isBookmark: true
+                    )
+                }
+                check(matchesHL5("scaling")
+                      && matchesHL5("equation")
+                      && matchesHL5("Yellow")
+                      && matchesHL5("note")
+                      && matchesHL5("5")
+                      && !matchesBM15("5")
+                      && matchesHL5("p5")
+                      && matchesHL5("page 5")
+                      && matchesHL5("第5页")
+                      && matchesHL5("4-15")
+                      && matchesBM15("4-15")
+                      && matchesHL5("p5 equation")
+                      && matchesBM15("bookmark 15"),
+                      "#8 BookmarkAnnotationFilter supports text, notes, colors, exact page numbers, and page ranges without substring false positives")
+            }
+
+            // Export panel accessory view: zero Auto Layout ambiguity & non-negative frames
+            do {
+                let layoutURL = try fixture("ExportLayoutCheck")
+                let layoutDoc = PDFDocument(url: layoutURL)!
+                let layoutCtx = PageExporter.ExportDocumentContext(
+                    document: layoutDoc,
+                    documentURL: layoutURL,
+                    password: nil,
+                    documentTitle: "ExportLayoutCheck",
+                    currentPageIndex: 0,
+                    usesBookNumbers: false,
+                    highlights: [],
+                    labelForPage: { "\($0 + 1)" },
+                    resolvePage: { Int($0).map { $0 - 1 } }
+                )
+                let layoutCtrl = PageExportPanelController(context: layoutCtx, initialPages: nil, session: nil, window: nil)
+                let acc = layoutCtrl.panel.accessoryView!
+                let hostWin = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 390, height: 180), styleMask: [.titled], backing: .buffered, defer: false)
+                hostWin.contentView?.addSubview(acc)
+                NSLayoutConstraint.activate([
+                    acc.leadingAnchor.constraint(equalTo: hostWin.contentView!.leadingAnchor),
+                    acc.trailingAnchor.constraint(equalTo: hostWin.contentView!.trailingAnchor),
+                    acc.topAnchor.constraint(equalTo: hostWin.contentView!.topAnchor)
+                ])
+                hostWin.layoutIfNeeded()
+                var anyAmbiguous = false
+                var anyNegativeChildX = false
+                func inspectLayout(_ view: NSView) {
+                    if view.hasAmbiguousLayout { anyAmbiguous = true }
+                    if view !== acc, view.alignmentRect(forFrame: view.frame).minX < -0.5 { anyNegativeChildX = true }
+                    for child in view.subviews { inspectLayout(child) }
+                }
+                inspectLayout(acc)
+                check(!anyAmbiguous && !anyNegativeChildX,
+                      "PageExportAccessoryView has zero ambiguous layout and no negative child frames")
+                hostWin.orderOut(nil)
+            }
+
+            // Selection autoscroll viewport guard prevents false-positive scrolling inside pdfView
+            do {
+                let dragURL = try fixture("AutoscrollGuard")
+                let dragDoc = PDFDocument(url: dragURL)!
+                let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+                let pdfView = PDFView(frame: NSRect(x: 240, y: 0, width: 760, height: 640))
+                pdfView.document = dragDoc
+                pdfView.displayMode = .singlePageContinuous
+                pdfView.autoScales = true
+                win.contentView?.addSubview(pdfView)
+                win.layoutIfNeeded()
+                pdfView.layoutDocumentView()
+                for scrollerStyle in [NSScroller.Style.overlay, NSScroller.Style.legacy] {
+                    pdfView.documentView?.enclosingScrollView?.scrollerStyle = scrollerStyle
+                    win.layoutIfNeeded()
+                    pdfView.layoutDocumentView()
+                    let insideCenter = NativePDFSelection.shouldAutoscroll(forWindowPoint: NSPoint(x: 620, y: 320), in: pdfView)
+                    let insideLeftEdge = NativePDFSelection.shouldAutoscroll(forWindowPoint: NSPoint(x: 260, y: 320), in: pdfView)
+                    let outsideLeftNoHScroll = NativePDFSelection.shouldAutoscroll(forWindowPoint: NSPoint(x: 180, y: 320), in: pdfView)
+                    let outsideTop = NativePDFSelection.shouldAutoscroll(forWindowPoint: NSPoint(x: 620, y: 660), in: pdfView)
+                    let outsideBottom = NativePDFSelection.shouldAutoscroll(forWindowPoint: NSPoint(x: 620, y: -15), in: pdfView)
+                    check(!insideCenter && !insideLeftEdge && !outsideLeftNoHScroll && outsideTop && outsideBottom,
+                          "NativePDFSelection.shouldAutoscroll rejects interior points and allows only genuine out-of-viewport drags (style \(scrollerStyle.rawValue))")
+                }
+                pdfView.autoScales = false
+                pdfView.scaleFactor = 2.0
+                win.layoutIfNeeded()
+                pdfView.layoutDocumentView()
+                let outsideLeftZoomed = NativePDFSelection.shouldAutoscroll(forWindowPoint: NSPoint(x: 180, y: 320), in: pdfView)
+                check(outsideLeftZoomed,
+                      "NativePDFSelection.shouldAutoscroll allows horizontal autoscroll when zoomed past viewport width")
+                win.orderOut(nil)
+            }
+
+            // Default bookmark naming prefers enclosing outline section and clean page fallback (never running headers/body fragments)
+            do {
+                let bmURL = try fixture("SmartBookmarkNaming")
+                let bmDoc = PDFDocument(url: bmURL)!
+                let rootOutline = PDFOutline()
+                let ch1 = PDFOutline()
+                ch1.label = "Vectors: Geometry and Operations"
+                ch1.destination = PDFDestination(page: bmDoc.page(at: 1)!, at: CGPoint(x: 0, y: 740))
+                let sec11 = PDFOutline()
+                sec11.label = "Basic Operations"
+                sec11.destination = PDFDestination(page: bmDoc.page(at: 1)!, at: CGPoint(x: 0, y: 725))
+                let sec12 = PDFOutline()
+                sec12.label = "Linear Independence"
+                sec12.destination = PDFDestination(page: bmDoc.page(at: 3)!, at: CGPoint(x: 0, y: 700))
+                ch1.insertChild(sec11, at: 0)
+                ch1.insertChild(sec12, at: 1)
+                rootOutline.insertChild(ch1, at: 0)
+                bmDoc.outlineRoot = rootOutline
+
+                let tabWithOutline = DocumentTabState(url: bmURL, pdfDocument: bmDoc)
+                let coverTitle = tabWithOutline.smartBookmarkTitle(at: 0, point: nil)
+                let midSectionTitle = tabWithOutline.smartBookmarkTitle(at: 2, point: nil)
+                let samePageSpotTitle = tabWithOutline.smartBookmarkTitle(at: 3, point: CGPoint(x: 200, y: 400))
+                let aboveHeadingSpotTitle = tabWithOutline.smartBookmarkTitle(at: 3, point: CGPoint(x: 200, y: 760))
+                let truncated = DocumentTabState.suggestedBookmarkTitle(
+                    from: "A very long mathematical chapter heading about eigenvalues and singular value decomposition"
+                )
+                let cjkWithSpace = DocumentTabState.suggestedBookmarkTitle(from: "第一章 十年后的约定")
+                let cjkCollapsed = DocumentTabState.suggestedBookmarkTitle(from: "第一章   十年后的约定\n")
+                check(coverTitle == L10n.pageTitle("1")
+                      && midSectionTitle == "Basic Operations"
+                      && samePageSpotTitle == "Linear Independence"
+                      && aboveHeadingSpotTitle == "Basic Operations"
+                      && truncated == "A very long mathematical chapter heading about…"
+                      && cjkWithSpace == "第一章 十年后的约定"
+                      && cjkCollapsed == "第一章 十年后的约定",
+                      "smartBookmarkTitle uses enclosing outline section, clean page fallback, preserves CJK spaces, and word-boundary truncates")
+            }
+
+            // Outline scroll auto-expand & auto-collapse reconciliation
+            do {
+                let sec11 = PDFOutlineNode(title: "1.1 Intro", pageIndex: 2, point: CGPoint(x: 0, y: 500), children: [])
+                let sec12 = PDFOutlineNode(title: "1.2 Details", pageIndex: 4, point: nil, children: [])
+                let ch1 = PDFOutlineNode(title: "Chapter 1", pageIndex: 2, point: CGPoint(x: 0, y: 740), children: [sec11, sec12])
+                let sec21 = PDFOutlineNode(title: "2.1 Setup", pageIndex: 8, point: nil, children: [])
+                let ch2 = PDFOutlineNode(title: "Chapter 2", pageIndex: 7, point: nil, children: [sec21])
+                let outlineNodes = [ch1, ch2]
+
+                let coverAncestors = Set(PDFOutlinePanel.ancestorIDs(in: outlineNodes, locationPage: 0, readingLineY: 700, fallbackPage: 0))
+                let ch1TopAncestors = Set(PDFOutlinePanel.ancestorIDs(in: outlineNodes, locationPage: 2, readingLineY: 700, fallbackPage: 2))
+                let sec11Ancestors = Set(PDFOutlinePanel.ancestorIDs(in: outlineNodes, locationPage: 2, readingLineY: 450, fallbackPage: 2))
+                let sec21Ancestors = Set(PDFOutlinePanel.ancestorIDs(in: outlineNodes, locationPage: 8, readingLineY: 700, fallbackPage: 8))
+                check(coverAncestors.isEmpty && ch1TopAncestors.isEmpty
+                      && sec11Ancestors == [ch1.id] && sec21Ancestors == [ch2.id],
+                      "outline ancestorIDs respects page and readingLineY consistently with activeSection")
+
+                var state = PDFOutlinePanel.ScrollExpansionState(
+                    expandedIDs: [],
+                    autoExpandedIDs: [],
+                    lastTargetAncestors: []
+                )
+                state = PDFOutlinePanel.reconciledScrollExpansion(state: state, targetAncestors: [ch1.id])
+                check(state.expandedIDs == [ch1.id] && state.autoExpandedIDs == [ch1.id],
+                      "scrolling into chapter 1 auto-expands chapter 1")
+
+                state = PDFOutlinePanel.reconciledScrollExpansion(state: state, targetAncestors: [ch2.id])
+                check(state.expandedIDs == [ch2.id] && state.autoExpandedIDs == [ch2.id],
+                      "scrolling into chapter 2 auto-collapses chapter 1 and auto-expands chapter 2")
+
+                state = PDFOutlinePanel.reconciledScrollExpansion(state: state, targetAncestors: [])
+                check(state.expandedIDs.isEmpty && state.autoExpandedIDs.isEmpty,
+                      "scrolling back to cover collapses previously auto-expanded chapters")
+
+                // Manually expanded chapter stays open after scrolling away
+                state.expandedIDs.insert(ch1.id)
+                state = PDFOutlinePanel.reconciledScrollExpansion(state: state, targetAncestors: [ch1.id])
+                state = PDFOutlinePanel.reconciledScrollExpansion(state: state, targetAncestors: [ch2.id])
+                check(state.expandedIDs == [ch1.id, ch2.id] && state.autoExpandedIDs == [ch2.id],
+                      "manually expanded chapter stays open when scrolling to another chapter")
+
+                // Manually collapsed chapter stays collapsed while reading inside it, and re-auto-expands on re-entry
+                state.expandedIDs.remove(ch2.id)
+                state.autoExpandedIDs.remove(ch2.id)
+                let stayingInCh2 = PDFOutlinePanel.reconciledScrollExpansion(state: state, targetAncestors: [ch2.id])
+                check(stayingInCh2.expandedIDs == [ch1.id],
+                      "manually collapsed chapter does not pop back open while scrolling inside it")
+                let leftCh2 = PDFOutlinePanel.reconciledScrollExpansion(state: stayingInCh2, targetAncestors: [])
+                let reenteredCh2 = PDFOutlinePanel.reconciledScrollExpansion(state: leftCh2, targetAncestors: [ch2.id])
+                check(reenteredCh2.expandedIDs == [ch1.id, ch2.id] && reenteredCh2.autoExpandedIDs == [ch2.id],
+                      "re-entering a previously collapsed chapter auto-expands it again")
             }
         }
         if !failures.isEmpty {

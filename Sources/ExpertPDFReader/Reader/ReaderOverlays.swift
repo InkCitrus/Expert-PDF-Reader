@@ -85,6 +85,9 @@ struct SearchResultsPanel: View {
         if tab.searchMatches.isEmpty {
             return tab.isSearching ? L10n.tr("正在搜索…", "Searching…") : L10n.searchNotFound(query)
         }
+        if tab.selectedMatchIndex < 0 {
+            return L10n.searchMatchCount(total: tab.searchMatches.count)
+        }
         return L10n.searchMatchSummary(current: tab.selectedMatchIndex + 1, total: tab.searchMatches.count)
     }
 
@@ -120,9 +123,7 @@ struct SearchResultsPanel: View {
                                         isSelected: entry.index == tab.selectedMatchIndex,
                                         isDark: isDark
                                     ) {
-                                        tab.selectedMatchIndex = entry.index
-                                        tab.isPageOverviewVisible = false
-                                        tab.navigateToPage(entry.item.pageIndex, recordHistory: false)
+                                        tab.selectSearchMatch(at: entry.index)
                                     }
                                     .id(entry.id)
                                 }
@@ -169,7 +170,7 @@ struct SearchResultsPanel: View {
     }
 
     private func pageTitle(for pageIndex: Int) -> String {
-        L10n.pageTitle(tab.displayPageNumber(at: pageIndex))
+        L10n.pageTitle(tab.searchMatchPageNumber(at: pageIndex))
     }
 }
 
@@ -717,7 +718,8 @@ struct PageOverviewGridView: View {
                             in: targetWindow,
                             initialPages: ordered,
                             source: source,
-                            session: store.windowSession(forTabID: tab.id)
+                            session: store.windowSession(forTabID: tab.id),
+                            highlights: store.highlights(for: source.documentID)
                         )
                     }
                     .buttonStyle(TactilePressButtonStyle())

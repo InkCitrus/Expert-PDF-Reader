@@ -48,7 +48,7 @@ final class PDFContentAccessibility {
             if let view = object as? NSView {
                 var ancestor: NSView? = view
                 while let current = ancestor {
-                    if current is NSScroller { return nil }
+                    if current is NSScroller || current is SelectionFloatingBar { return nil }
                     if let reader = current as? ThemedPDFView { return reader.preciseAccessibilityHit(at: point) }
                     ancestor = current.superview
                 }
@@ -80,6 +80,11 @@ final class PDFContentAccessibility {
         guard !result.isEmpty else { return nil }
         if let scroll = view.subviews.compactMap({ $0 as? NSScrollView }).first {
             result.append(contentsOf: [scroll.verticalScroller, scroll.horizontalScroller].compactMap { $0 }.filter { !$0.isHidden })
+        }
+        if let reader = view as? ThemedPDFView,
+           reader.floatingSelectionBar.superview != nil,
+           !reader.floatingSelectionBar.isHidden {
+            result.append(reader.floatingSelectionBar)
         }
         return result
     }

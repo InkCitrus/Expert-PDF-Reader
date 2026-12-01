@@ -47,8 +47,16 @@ struct PDFOutlinePanel: View {
         var settledLineY: CGFloat?
     }
 
+    struct ScrollExpansionState: Equatable {
+        var expandedIDs: Set<UUID>
+        var autoExpandedIDs: Set<UUID>
+        var lastTargetAncestors: Set<UUID>
+    }
+
     @State private var nodes: [PDFOutlineNode] = []
     @State private var expandedIDs: Set<UUID> = []
+    @State private var autoExpandedIDs: Set<UUID> = []
+    @State private var lastScrollTargetAncestors: Set<UUID> = []
     @State private var hasLoaded = false
     @State private var isGenerating = false
     @State private var isGeneratedOutline = false
@@ -191,19 +199,24 @@ struct PDFOutlinePanel: View {
         .onChange(of: hasLoaded) { _, _ in syncOutlineAvailability() }
         .onChange(of: isGenerating) { _, _ in syncOutlineAvailability() }
         .onChange(of: nodes.count) { _, _ in syncOutlineAvailability() }
-        .onChange(of: filterText) { _, _ in
+        .onChange(of: filterText) { _, newValue in
             filterExpandedIDs.removeAll()
             filterCollapsedIDs.removeAll()
+            if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                syncScrollExpansion()
+            }
         }
         .onChange(of: location.pageIndex) { _, _ in
             updatePinnedSelection()
+            syncScrollExpansion()
         }
         .onChange(of: location.readingLineY) { _, _ in
             updatePinnedSelection()
+            syncScrollExpansion()
         }
-        .onChange(of: tab.currentPageIndex) { _, newPage in
+        .onChange(of: tab.currentPageIndex) { _, _ in
             updatePinnedSelection()
-            revealCurrentSectionAncestorsIfNeeded(for: newPage)
+            syncScrollExpansion()
         }
         .onChange(of: tab.pageScan) { _, _ in
             if (store.autoGenerateOutline || isGeneratedOutline)
@@ -221,6 +234,9 @@ struct PDFOutlinePanel: View {
                     generationTask = nil
                     isGenerating = false
                     nodes = []
+                    expandedIDs = []
+                    autoExpandedIDs = []
+                    lastScrollTargetAncestors = []
                     isGeneratedOutline = false
                     hasLoaded = true
                 }
@@ -410,18 +426,49 @@ struct PDFOutlinePanel: View {
         return ranges
     }
 
-    private func revealCurrentSectionAncestorsIfNeeded(for page: Int) {
+    private func syncScrollExpansion() {
         guard filterText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !nodes.isEmpty else { return }
-        if userSelectedNodeID != nil {
-            userSelectedNodeID = nil
-            return
+              !nodes.isEmpty,
+              pinnedSelection == nil else { return }
+        let target = Set(currentSectionAncestorIDs())
+        let current = ScrollExpansionState(
+            expandedIDs: expandedIDs,
+            autoExpandedIDs: autoExpandedIDs,
+            lastTargetAncestors: lastScrollTargetAncestors
+        )
+        let next = Self.reconciledScrollExpansion(state: current, targetAncestors: target)
+        guard next != current else { return }
+        autoExpandedIDs = next.autoExpandedIDs
+        lastScrollTargetAncestors = next.lastTargetAncestors
+        if next.expandedIDs != expandedIDs {
+            withAnimation(AppAnimation.snappy) {
+                expandedIDs = next.expandedIDs
+            }
         }
-        let ancestors = ancestorIDs(ofPage: page)
-        guard !ancestors.isEmpty, !Set(ancestors).isSubset(of: expandedIDs) else { return }
-        withAnimation(AppAnimation.snappy) {
-            expandedIDs.formUnion(ancestors)
-        }
+    }
+
+    static func reconciledScrollExpansion(
+        state: ScrollExpansionState,
+        targetAncestors: Set<UUID>
+    ) -> ScrollExpansionState {
+        guard targetAncestors != state.lastTargetAncestors else { return state }
+        let staleAuto = state.autoExpandedIDs.subtracting(targetAncestors)
+        let entered = targetAncestors.subtracting(state.lastTargetAncestors)
+        let newlyAuto = entered.subtracting(state.expandedIDs)
+
+        var nextExpanded = state.expandedIDs
+        nextExpanded.subtract(staleAuto)
+        nextExpanded.formUnion(newlyAuto)
+
+        var nextAuto = state.autoExpandedIDs
+        nextAuto.subtract(staleAuto)
+        nextAuto.formUnion(newlyAuto)
+
+        return ScrollExpansionState(
+            expandedIDs: nextExpanded,
+            autoExpandedIDs: nextAuto,
+            lastTargetAncestors: targetAncestors
+        )
     }
 
     /// The section being read: the last visible row starting before the current page, or on it above the
@@ -492,8 +539,10 @@ struct PDFOutlinePanel: View {
                 }
             } else if expandedIDs.contains(node.id) {
                 expandedIDs.remove(node.id)
+                autoExpandedIDs.remove(node.id)
             } else {
                 expandedIDs.insert(node.id)
+                autoExpandedIDs.remove(node.id)
             }
         }
     }
@@ -592,7 +641,15 @@ struct PDFOutlinePanel: View {
             }
         }
         collect(nodes)
-        expandedIDs = nodeCount <= 30 ? Set(parentIDs) : Set(ancestorIDs(ofPage: tab.currentPageIndex))
+        let currentAncestors = Set(currentSectionAncestorIDs())
+        lastScrollTargetAncestors = currentAncestors
+        if nodeCount <= 30 {
+            expandedIDs = Set(parentIDs)
+            autoExpandedIDs = []
+        } else {
+            expandedIDs = currentAncestors
+            autoExpandedIDs = currentAncestors
+        }
     }
 
     private func buildGeneratedNodes(_ entries: [GeneratedOutlineEntry]) -> [PDFOutlineNode] {
@@ -620,11 +677,27 @@ struct PDFOutlinePanel: View {
         return freeze(roots)
     }
 
-    private func ancestorIDs(ofPage page: Int) -> [UUID] {
+    private func currentSectionAncestorIDs() -> [UUID] {
+        Self.ancestorIDs(
+            in: nodes,
+            locationPage: location.pageIndex,
+            readingLineY: location.readingLineY,
+            fallbackPage: tab.currentPageIndex
+        )
+    }
+
+    static func ancestorIDs(
+        in nodes: [PDFOutlineNode],
+        locationPage: Int,
+        readingLineY: CGFloat,
+        fallbackPage: Int
+    ) -> [UUID] {
+        let page = locationPage >= 0 ? locationPage : fallbackPage
         var best: [UUID] = []
         func walk(_ list: [PDFOutlineNode], path: [UUID]) {
             for node in list {
-                if let pIdx = node.pageIndex, pIdx <= page {
+                if let nodePage = node.pageIndex, nodePage <= page,
+                   (nodePage < page || node.top.map({ $0 >= readingLineY }) ?? true) {
                     best = path
                 }
                 walk(node.children, path: path + [node.id])

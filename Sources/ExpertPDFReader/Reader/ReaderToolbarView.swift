@@ -268,7 +268,7 @@ public struct ReaderToolbarView: View {
 
     private func presentSharingPicker(from shareAnchor: NSViewAnchor) {
         guard let anchorView = shareAnchor.view else { return }
-        let picker = NSSharingServicePicker(items: [tab.documentID.url])
+        let picker = NSSharingServicePicker(items: [tab.activeSharingURL])
         picker.show(relativeTo: anchorView.bounds, of: anchorView, preferredEdge: .minY)
     }
 
@@ -324,7 +324,7 @@ public struct ReaderToolbarView: View {
             guard trimmed != tab.lastSearchedQuery else { return }
             try? await Task.sleep(nanoseconds: 260_000_000)
             guard !Task.isCancelled else { return }
-            tab.performSearch()
+            tab.performSearch(jumpToFirstMatch: false)
             if !trimmed.isEmpty {
                 withAnimation(AppAnimation.panel) {
                     tab.isSearchVisible = true
@@ -336,10 +336,16 @@ public struct ReaderToolbarView: View {
     private func submitSearch() {
         let trimmed = tab.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        if trimmed == tab.lastSearchedQuery && !tab.searchMatches.isEmpty {
-            tab.selectNextSearchMatch()
+        if trimmed == tab.lastSearchedQuery {
+            if !tab.searchMatches.isEmpty {
+                tab.selectNextSearchMatch()
+            } else if tab.isSearching {
+                tab.requestJumpToFirstSearchMatch()
+            } else {
+                tab.performSearch(jumpToFirstMatch: true)
+            }
         } else {
-            tab.performSearch()
+            tab.performSearch(jumpToFirstMatch: true)
         }
         withAnimation(AppAnimation.panel) {
             tab.isSearchVisible = true

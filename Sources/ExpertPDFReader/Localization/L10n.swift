@@ -203,6 +203,23 @@ public enum L10n {
         }
     }
 
+    public static func searchMatchCount(total: Int) -> String {
+        switch resolvedLanguage {
+        case .zhHans: return "共 \(total) 处匹配"
+        case .zhHant: return "共 \(total) 處符合"
+        case .ja:     return "\(total) 件の一致"
+        case .ko:     return "\(total)개 일치"
+        case .fr:     return "\(total) résultats"
+        case .de:     return "\(total) Treffer"
+        case .es:     return "\(total) coincidencias"
+        case .it:     return "\(total) risultati"
+        case .pt:     return "\(total) ocorrências"
+        case .ru:     return "\(total) совпадений"
+        case .uk:     return "\(total) збігів"
+        default:      return total == 1 ? "1 match" : "\(total) matches"
+        }
+    }
+
     public static func searchNotFound(_ query: String) -> String {
         switch resolvedLanguage {
         case .zhHans: return "未找到“\(query)”"
@@ -541,6 +558,12 @@ public enum L10n {
             "按页数|||Page Count": "依頁數",
             "筛选目录…|||Filter outline…": "篩選目錄…",
             "没有匹配的章节|||No Matching Sections": "沒有相符的章節",
+            "包含高亮与笔记|||Include Highlights & Notes": "包含高亮與筆記",
+            "筛选书签与批注…|||Filter bookmarks & notes…": "篩選書籤與批注…",
+            "筛选文字或页码…|||Filter text or page…": "篩選文字或頁碼…",
+            "没有匹配的书签或批注|||No Matching Bookmarks or Notes": "沒有相符的書籤或批注",
+            "可按关键词、页码（如 12、p12、10-20）或颜色筛选|||Filter by keyword, page (e.g. 12, p12, 10-20), or color": "可依關鍵字、頁碼（如 12、p12、10-20）或顏色篩選",
+            "高亮工具栏|||Highlight Toolbar": "高亮工具列",
             "文档信息…|||Document Info…": "文件資訊…",
             "文档信息|||Document Info": "文件資訊",
             "元数据|||Metadata": "中繼資料",
@@ -887,6 +910,12 @@ public enum L10n {
             "按页数|||Page Count": "ページ数順",
             "筛选目录…|||Filter outline…": "目次を絞り込む…",
             "没有匹配的章节|||No Matching Sections": "一致する項目はありません",
+            "包含高亮与笔记|||Include Highlights & Notes": "ハイライトとメモを含める",
+            "筛选书签与批注…|||Filter bookmarks & notes…": "ブックマークとメモを絞り込む…",
+            "筛选文字或页码…|||Filter text or page…": "テキストやページで絞り込む…",
+            "没有匹配的书签或批注|||No Matching Bookmarks or Notes": "一致するブックマークやメモはありません",
+            "可按关键词、页码（如 12、p12、10-20）或颜色筛选|||Filter by keyword, page (e.g. 12, p12, 10-20), or color": "キーワード、ページ（例: 12、p12、10-20）、色で絞り込めます",
+            "高亮工具栏|||Highlight Toolbar": "ハイライトツールバー",
             "文档信息…|||Document Info…": "書類情報…",
             "文档信息|||Document Info": "書類情報",
             "元数据|||Metadata": "メタデータ",
@@ -1233,6 +1262,12 @@ public enum L10n {
             "按页数|||Page Count": "페이지 수순",
             "筛选目录…|||Filter outline…": "목차 필터…",
             "没有匹配的章节|||No Matching Sections": "일치하는 항목 없음",
+            "包含高亮与笔记|||Include Highlights & Notes": "하이라이트 및 메모 포함",
+            "筛选书签与批注…|||Filter bookmarks & notes…": "책갈피 및 메모 필터…",
+            "筛选文字或页码…|||Filter text or page…": "텍스트 또는 페이지 필터…",
+            "没有匹配的书签或批注|||No Matching Bookmarks or Notes": "일치하는 책갈피 또는 메모 없음",
+            "可按关键词、页码（如 12、p12、10-20）或颜色筛选|||Filter by keyword, page (e.g. 12, p12, 10-20), or color": "키워드, 페이지(예: 12, p12, 10-20) 또는 색상으로 필터링",
+            "高亮工具栏|||Highlight Toolbar": "하이라이트 도구 모음",
             "文档信息…|||Document Info…": "문서 정보…",
             "文档信息|||Document Info": "문서 정보",
             "元数据|||Metadata": "메타데이터",
@@ -1579,6 +1614,12 @@ public enum L10n {
             "按页数|||Page Count": "Nombre de pages",
             "筛选目录…|||Filter outline…": "Filtrer le sommaire…",
             "没有匹配的章节|||No Matching Sections": "Aucune section correspondante",
+            "包含高亮与笔记|||Include Highlights & Notes": "Inclure les surlignages et notes",
+            "筛选书签与批注…|||Filter bookmarks & notes…": "Filtrer les signets et notes…",
+            "筛选文字或页码…|||Filter text or page…": "Filtrer texte ou page…",
+            "没有匹配的书签或批注|||No Matching Bookmarks or Notes": "Aucun signet ou note correspondant",
+            "可按关键词、页码（如 12、p12、10-20）或颜色筛选|||Filter by keyword, page (e.g. 12, p12, 10-20), or color": "Filtrer par mot-clé, page (ex. 12, p12, 10-20) ou couleur",
+            "高亮工具栏|||Highlight Toolbar": "Barre d’outils de surlignage",
             "文档信息…|||Document Info…": "Informations du document…",
             "文档信息|||Document Info": "Informations du document",
             "元数据|||Metadata": "Métadonnées",
@@ -1925,6 +1966,12 @@ public enum L10n {
             "按页数|||Page Count": "Seitenzahl",
             "筛选目录…|||Filter outline…": "Inhaltsverzeichnis filtern…",
             "没有匹配的章节|||No Matching Sections": "Keine passenden Abschnitte",
+            "包含高亮与笔记|||Include Highlights & Notes": "Markierungen & Notizen einschließen",
+            "筛选书签与批注…|||Filter bookmarks & notes…": "Lesezeichen & Notizen filtern…",
+            "筛选文字或页码…|||Filter text or page…": "Text oder Seite filtern…",
+            "没有匹配的书签或批注|||No Matching Bookmarks or Notes": "Keine passenden Lesezeichen oder Notizen",
+            "可按关键词、页码（如 12、p12、10-20）或颜色筛选|||Filter by keyword, page (e.g. 12, p12, 10-20), or color": "Nach Begriff, Seite (z. B. 12, p12, 10-20) oder Farbe filtern",
+            "高亮工具栏|||Highlight Toolbar": "Markierungs-Symbolleiste",
             "文档信息…|||Document Info…": "Dokumentinformationen…",
             "文档信息|||Document Info": "Dokumentinformationen",
             "元数据|||Metadata": "Metadaten",
@@ -2271,6 +2318,12 @@ public enum L10n {
             "按页数|||Page Count": "Páginas",
             "筛选目录…|||Filter outline…": "Filtrar esquema…",
             "没有匹配的章节|||No Matching Sections": "No hay secciones coincidentes",
+            "包含高亮与笔记|||Include Highlights & Notes": "Incluir resaltados y notas",
+            "筛选书签与批注…|||Filter bookmarks & notes…": "Filtrar marcadores y notas…",
+            "筛选文字或页码…|||Filter text or page…": "Filtrar texto o página…",
+            "没有匹配的书签或批注|||No Matching Bookmarks or Notes": "No hay marcadores ni notas coincidentes",
+            "可按关键词、页码（如 12、p12、10-20）或颜色筛选|||Filter by keyword, page (e.g. 12, p12, 10-20), or color": "Filtrar por texto, página (ej. 12, p12, 10-20) o color",
+            "高亮工具栏|||Highlight Toolbar": "Barra de resaltado",
             "文档信息…|||Document Info…": "Información del documento…",
             "文档信息|||Document Info": "Información del documento",
             "元数据|||Metadata": "Metadatos",
@@ -2617,6 +2670,12 @@ public enum L10n {
             "按页数|||Page Count": "Numero di pagine",
             "筛选目录…|||Filter outline…": "Filtra indice…",
             "没有匹配的章节|||No Matching Sections": "Nessuna sezione corrispondente",
+            "包含高亮与笔记|||Include Highlights & Notes": "Includi evidenziazioni e note",
+            "筛选书签与批注…|||Filter bookmarks & notes…": "Filtra segnalibri e note…",
+            "筛选文字或页码…|||Filter text or page…": "Filtra testo o pagina…",
+            "没有匹配的书签或批注|||No Matching Bookmarks or Notes": "Nessun segnalibro o nota corrispondente",
+            "可按关键词、页码（如 12、p12、10-20）或颜色筛选|||Filter by keyword, page (e.g. 12, p12, 10-20), or color": "Filtra per parola chiave, pagina (es. 12, p12, 10-20) o colore",
+            "高亮工具栏|||Highlight Toolbar": "Barra degli strumenti evidenziazione",
             "文档信息…|||Document Info…": "Informazioni sul documento…",
             "文档信息|||Document Info": "Informazioni sul documento",
             "元数据|||Metadata": "Metadati",
@@ -2963,6 +3022,12 @@ public enum L10n {
             "按页数|||Page Count": "Número de páginas",
             "筛选目录…|||Filter outline…": "Filtrar sumário…",
             "没有匹配的章节|||No Matching Sections": "Nenhuma seção correspondente",
+            "包含高亮与笔记|||Include Highlights & Notes": "Incluir destaques e notas",
+            "筛选书签与批注…|||Filter bookmarks & notes…": "Filtrar favoritos e notas…",
+            "筛选文字或页码…|||Filter text or page…": "Filtrar texto ou página…",
+            "没有匹配的书签或批注|||No Matching Bookmarks or Notes": "Nenhum favorito ou nota correspondente",
+            "可按关键词、页码（如 12、p12、10-20）或颜色筛选|||Filter by keyword, page (e.g. 12, p12, 10-20), or color": "Filtre por palavra-chave, página (ex.: 12, p12, 10-20) ou cor",
+            "高亮工具栏|||Highlight Toolbar": "Barra de destaque",
             "文档信息…|||Document Info…": "Informações do documento…",
             "文档信息|||Document Info": "Informações do documento",
             "元数据|||Metadata": "Metadados",
@@ -3309,6 +3374,12 @@ public enum L10n {
             "按页数|||Page Count": "По страницам",
             "筛选目录…|||Filter outline…": "Фильтр содержания…",
             "没有匹配的章节|||No Matching Sections": "Нет совпадающих разделов",
+            "包含高亮与笔记|||Include Highlights & Notes": "Включить выделения и заметки",
+            "筛选书签与批注…|||Filter bookmarks & notes…": "Фильтр закладок и заметок…",
+            "筛选文字或页码…|||Filter text or page…": "Фильтр по тексту или странице…",
+            "没有匹配的书签或批注|||No Matching Bookmarks or Notes": "Нет подходящих закладок или заметок",
+            "可按关键词、页码（如 12、p12、10-20）或颜色筛选|||Filter by keyword, page (e.g. 12, p12, 10-20), or color": "Фильтр по слову, странице (напр. 12, p12, 10-20) или цвету",
+            "高亮工具栏|||Highlight Toolbar": "Панель выделения",
             "文档信息…|||Document Info…": "Сведения о документе…",
             "文档信息|||Document Info": "Сведения о документе",
             "元数据|||Metadata": "Метаданные",
@@ -3655,6 +3726,12 @@ public enum L10n {
             "按页数|||Page Count": "За сторінками",
             "筛选目录…|||Filter outline…": "Фільтр змісту…",
             "没有匹配的章节|||No Matching Sections": "Немає відповідних розділів",
+            "包含高亮与笔记|||Include Highlights & Notes": "Включити виділення та нотатки",
+            "筛选书签与批注…|||Filter bookmarks & notes…": "Фільтр закладок і нотаток…",
+            "筛选文字或页码…|||Filter text or page…": "Фільтр за текстом або сторінкою…",
+            "没有匹配的书签或批注|||No Matching Bookmarks or Notes": "Немає відповідних закладок або нотаток",
+            "可按关键词、页码（如 12、p12、10-20）或颜色筛选|||Filter by keyword, page (e.g. 12, p12, 10-20), or color": "Фільтрувати за словом, сторінкою (напр. 12, p12, 10-20) чи кольором",
+            "高亮工具栏|||Highlight Toolbar": "Панель виділення",
             "文档信息…|||Document Info…": "Відомості про документ…",
             "文档信息|||Document Info": "Відомості про документ",
             "元数据|||Metadata": "Метадані",

@@ -701,3 +701,15 @@
 "Delete Note" = "Eliminar nota";
 "写下笔记…|||Write a note…" = "Escribe una nota…";
 "Write a note…" = "Escribe una nota…";
+"包含高亮与笔记|||Include Highlights & Notes" = "Incluir resaltados y notas";
+"Include Highlights & Notes" = "Incluir resaltados y notas";
+"筛选书签与批注…|||Filter bookmarks & notes…" = "Filtrar marcadores y notas…";
+"Filter bookmarks & notes…" = "Filtrar marcadores y notas…";
+"筛选文字或页码…|||Filter text or page…" = "Filtrar texto o página…";
+"Filter text or page…" = "Filtrar texto o página…";
+"没有匹配的书签或批注|||No Matching Bookmarks or Notes" = "No hay marcadores ni notas coincidentes";
+"No Matching Bookmarks or Notes" = "No hay marcadores ni notas coincidentes";
+"可按关键词、页码（如 12、p12、10-20）或颜色筛选|||Filter by keyword, page (e.g. 12, p12, 10-20), or color" = "Filtrar por texto, página (ej. 12, p12, 10-20) o color";
+"Filter by keyword, page (e.g. 12, p12, 10-20), or color" = "Filtrar por texto, página (ej. 12, p12, 10-20) o color";
+"高亮工具栏|||Highlight Toolbar" = "Barra de resaltado";
+"Highlight Toolbar" = "Barra de resaltado";

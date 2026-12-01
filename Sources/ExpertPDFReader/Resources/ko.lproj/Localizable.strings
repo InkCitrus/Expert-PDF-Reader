@@ -701,3 +701,15 @@
 "Delete Note" = "메모 삭제";
 "写下笔记…|||Write a note…" = "메모 작성…";
 "Write a note…" = "메모 작성…";
+"包含高亮与笔记|||Include Highlights & Notes" = "하이라이트 및 메모 포함";
+"Include Highlights & Notes" = "하이라이트 및 메모 포함";
+"筛选书签与批注…|||Filter bookmarks & notes…" = "책갈피 및 메모 필터…";
+"Filter bookmarks & notes…" = "책갈피 및 메모 필터…";
+"筛选文字或页码…|||Filter text or page…" = "텍스트 또는 페이지 필터…";
+"Filter text or page…" = "텍스트 또는 페이지 필터…";
+"没有匹配的书签或批注|||No Matching Bookmarks or Notes" = "일치하는 책갈피 또는 메모 없음";
+"No Matching Bookmarks or Notes" = "일치하는 책갈피 또는 메모 없음";
+"可按关键词、页码（如 12、p12、10-20）或颜色筛选|||Filter by keyword, page (e.g. 12, p12, 10-20), or color" = "키워드, 페이지(예: 12, p12, 10-20) 또는 색상으로 필터링";
+"Filter by keyword, page (e.g. 12, p12, 10-20), or color" = "키워드, 페이지(예: 12, p12, 10-20) 또는 색상으로 필터링";
+"高亮工具栏|||Highlight Toolbar" = "하이라이트 도구 모음";
+"Highlight Toolbar" = "하이라이트 도구 모음";

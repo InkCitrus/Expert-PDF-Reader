@@ -122,7 +122,7 @@ public struct BookmarkItem: Identifiable, Codable, Equatable {
     }
 }
 
-public enum HighlightColor: String, CaseIterable, Identifiable, Codable {
+public enum HighlightColor: String, CaseIterable, Identifiable, Codable, Sendable {
     case yellow
     case green
     case blue
@@ -138,6 +138,16 @@ public enum HighlightColor: String, CaseIterable, Identifiable, Codable {
         case .blue:   return L10n.tr("蓝色", "Blue")
         case .pink:   return L10n.tr("粉色", "Pink")
         case .purple: return L10n.tr("紫色", "Purple")
+        }
+    }
+
+    public var pdfAnnotationColor: NSColor {
+        switch self {
+        case .yellow: return NSColor(srgbRed: 1.00, green: 0.92, blue: 0.36, alpha: 1.0)
+        case .green:  return NSColor(srgbRed: 0.58, green: 0.92, blue: 0.62, alpha: 1.0)
+        case .blue:   return NSColor(srgbRed: 0.56, green: 0.82, blue: 0.99, alpha: 1.0)
+        case .pink:   return NSColor(srgbRed: 0.99, green: 0.68, blue: 0.80, alpha: 1.0)
+        case .purple: return NSColor(srgbRed: 0.80, green: 0.68, blue: 0.98, alpha: 1.0)
         }
     }
 
@@ -206,7 +216,7 @@ public enum HighlightColor: String, CaseIterable, Identifiable, Codable {
     }
 }
 
-public struct HighlightRect: Codable, Equatable {
+public struct HighlightRect: Codable, Equatable, Sendable {
     public var x: Double
     public var y: Double
     public var width: Double
@@ -224,7 +234,7 @@ public struct HighlightRect: Codable, Equatable {
     }
 }
 
-public struct HighlightItem: Identifiable, Codable, Equatable {
+public struct HighlightItem: Identifiable, Codable, Equatable, Sendable {
     public var id: UUID = UUID()
     public var pageIndex: Int
     public var text: String
@@ -348,7 +358,7 @@ extension ReaderLayoutMode {
     }
 }
 
-public enum ReaderSplitMode: String, CaseIterable, Identifiable, Codable {
+public enum ReaderSplitMode: String, CaseIterable, Identifiable, Codable, Sendable {
     case disabled = "disabled"
     case vertical = "vertical"
     case horizontal = "horizontal"

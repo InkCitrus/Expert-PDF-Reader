@@ -157,12 +157,18 @@ final class OCRTextSelectionOverlay: NSView, NSMenuItemValidation {
     override func mouseDragged(with event: NSEvent) {
         guard let pdfView, selectedPage != nil else { return }
         dragEvent = event
-        if pdfView.documentView?.autoscroll(with: event) == true, autoscrollTimer == nil {
-            let timer = Timer(timeInterval: 0.04, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.autoscrollSelection() }
+        if NativePDFSelection.shouldAutoscroll(forWindowPoint: event.locationInWindow, in: pdfView),
+           pdfView.documentView?.autoscroll(with: event) == true {
+            if autoscrollTimer == nil {
+                let timer = Timer(timeInterval: 0.04, repeats: true) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.autoscrollSelection() }
+                }
+                RunLoop.main.add(timer, forMode: .common)
+                autoscrollTimer = timer
             }
-            RunLoop.main.add(timer, forMode: .common)
-            autoscrollTimer = timer
+        } else {
+            autoscrollTimer?.invalidate()
+            autoscrollTimer = nil
         }
         let point = convert(event.locationInWindow, from: nil)
         updateExtent(at: point)
@@ -184,13 +190,35 @@ final class OCRTextSelectionOverlay: NSView, NSMenuItemValidation {
     }
 
     private func autoscrollSelection() {
-        guard isTracking, let event = dragEvent, let pdfView, selectedPage != nil,
-              pdfView.documentView?.autoscroll(with: event) == true else {
+        guard isTracking,
+              let window,
+              let pdfView,
+              selectedPage != nil,
+              (NSEvent.pressedMouseButtons & 1) != 0 else {
             autoscrollTimer?.invalidate()
             autoscrollTimer = nil
             return
         }
-        let point = convert(event.locationInWindow, from: nil)
+        let livePoint = window.mouseLocationOutsideOfEventStream
+        guard NativePDFSelection.shouldAutoscroll(forWindowPoint: livePoint, in: pdfView),
+              let liveEvent = NSEvent.mouseEvent(
+                  with: .leftMouseDragged,
+                  location: livePoint,
+                  modifierFlags: NSEvent.modifierFlags,
+                  timestamp: ProcessInfo.processInfo.systemUptime,
+                  windowNumber: window.windowNumber,
+                  context: nil,
+                  eventNumber: 0,
+                  clickCount: 1,
+                  pressure: 1
+              ),
+              pdfView.documentView?.autoscroll(with: liveEvent) == true else {
+            autoscrollTimer?.invalidate()
+            autoscrollTimer = nil
+            return
+        }
+        dragEvent = liveEvent
+        let point = convert(livePoint, from: nil)
         updateExtent(at: point)
         prepareSelectionTexts()
         needsDisplay = true

@@ -3701,13 +3701,25 @@ struct ReaderRegressionTests {
                 win.contentView?.addSubview(pdfView)
                 win.layoutIfNeeded()
                 pdfView.layoutDocumentView()
-                let insideCenter = NativePDFSelection.shouldAutoscroll(forWindowPoint: NSPoint(x: 620, y: 320), in: pdfView)
-                let insideLeftEdge = NativePDFSelection.shouldAutoscroll(forWindowPoint: NSPoint(x: 260, y: 320), in: pdfView)
-                let outsideLeftNoHScroll = NativePDFSelection.shouldAutoscroll(forWindowPoint: NSPoint(x: 180, y: 320), in: pdfView)
-                let outsideTop = NativePDFSelection.shouldAutoscroll(forWindowPoint: NSPoint(x: 620, y: 660), in: pdfView)
-                let outsideBottom = NativePDFSelection.shouldAutoscroll(forWindowPoint: NSPoint(x: 620, y: -15), in: pdfView)
-                check(!insideCenter && !insideLeftEdge && !outsideLeftNoHScroll && outsideTop && outsideBottom,
-                      "NativePDFSelection.shouldAutoscroll rejects interior points and allows only genuine out-of-viewport drags")
+                for scrollerStyle in [NSScroller.Style.overlay, NSScroller.Style.legacy] {
+                    pdfView.documentView?.enclosingScrollView?.scrollerStyle = scrollerStyle
+                    win.layoutIfNeeded()
+                    pdfView.layoutDocumentView()
+                    let insideCenter = NativePDFSelection.shouldAutoscroll(forWindowPoint: NSPoint(x: 620, y: 320), in: pdfView)
+                    let insideLeftEdge = NativePDFSelection.shouldAutoscroll(forWindowPoint: NSPoint(x: 260, y: 320), in: pdfView)
+                    let outsideLeftNoHScroll = NativePDFSelection.shouldAutoscroll(forWindowPoint: NSPoint(x: 180, y: 320), in: pdfView)
+                    let outsideTop = NativePDFSelection.shouldAutoscroll(forWindowPoint: NSPoint(x: 620, y: 660), in: pdfView)
+                    let outsideBottom = NativePDFSelection.shouldAutoscroll(forWindowPoint: NSPoint(x: 620, y: -15), in: pdfView)
+                    check(!insideCenter && !insideLeftEdge && !outsideLeftNoHScroll && outsideTop && outsideBottom,
+                          "NativePDFSelection.shouldAutoscroll rejects interior points and allows only genuine out-of-viewport drags (style \(scrollerStyle.rawValue))")
+                }
+                pdfView.autoScales = false
+                pdfView.scaleFactor = 2.0
+                win.layoutIfNeeded()
+                pdfView.layoutDocumentView()
+                let outsideLeftZoomed = NativePDFSelection.shouldAutoscroll(forWindowPoint: NSPoint(x: 180, y: 320), in: pdfView)
+                check(outsideLeftZoomed,
+                      "NativePDFSelection.shouldAutoscroll allows horizontal autoscroll when zoomed past viewport width")
                 win.orderOut(nil)
             }
 

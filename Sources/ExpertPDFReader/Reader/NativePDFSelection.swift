@@ -169,6 +169,7 @@ enum NativePDFSelection {
         }
         if local.x < bounds.minX || local.x > bounds.maxX,
            let scrollView = pdfView.documentView?.enclosingScrollView,
+           scrollView.hasHorizontalScroller,
            let docView = scrollView.documentView {
             return docView.frame.width > scrollView.contentView.bounds.width + 1
         }

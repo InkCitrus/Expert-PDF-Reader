@@ -701,3 +701,15 @@
 "Delete Note" = "Удалить заметку";
 "写下笔记…|||Write a note…" = "Напишите заметку…";
 "Write a note…" = "Напишите заметку…";
+"包含高亮与笔记|||Include Highlights & Notes" = "Включить выделения и заметки";
+"Include Highlights & Notes" = "Включить выделения и заметки";
+"筛选书签与批注…|||Filter bookmarks & notes…" = "Фильтр закладок и заметок…";
+"Filter bookmarks & notes…" = "Фильтр закладок и заметок…";
+"筛选文字或页码…|||Filter text or page…" = "Фильтр по тексту или странице…";
+"Filter text or page…" = "Фильтр по тексту или странице…";
+"没有匹配的书签或批注|||No Matching Bookmarks or Notes" = "Нет подходящих закладок или заметок";
+"No Matching Bookmarks or Notes" = "Нет подходящих закладок или заметок";
+"可按关键词、页码（如 12、p12、10-20）或颜色筛选|||Filter by keyword, page (e.g. 12, p12, 10-20), or color" = "Фильтр по слову, странице (напр. 12, p12, 10-20) или цвету";
+"Filter by keyword, page (e.g. 12, p12, 10-20), or color" = "Фильтр по слову, странице (напр. 12, p12, 10-20) или цвету";
+"高亮工具栏|||Highlight Toolbar" = "Панель выделения";
+"Highlight Toolbar" = "Панель выделения";

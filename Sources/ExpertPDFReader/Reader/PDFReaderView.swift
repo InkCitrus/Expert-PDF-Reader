@@ -132,7 +132,7 @@ public struct PDFReaderView: View {
             pdfTheme: store.resolvedPDFTheme(isDark: isDark),
             isDarkUI: isDark,
             accentColor: store.accentColor,
-            searchMatches: tab.searchMatches,
+            searchMatches: tab.searchTargetIsSecondary ? [] : tab.searchMatches,
             selectedMatchIndex: tab.selectedMatchIndex,
             pageJumpToken: tab.pageJumpToken,
             pageJumpPoint: tab.pageJumpPoint,
@@ -257,7 +257,12 @@ public struct PDFReaderView: View {
                     pdfTheme: store.resolvedPDFTheme(isDark: isDark),
                     isDarkUI: isDark,
                     accentColor: store.accentColor,
+                    searchMatches: (tab.searchTargetIsSecondary && tab.searchTargetDocument === secDoc) ? tab.searchMatches : [],
+                    selectedMatchIndex: tab.selectedMatchIndex,
                     pageJumpToken: tab.secondaryPageJumpToken,
+                    pageJumpPoint: tab.secondaryPageJumpPoint,
+                    bookmarkPulseToken: tab.secondaryBookmarkPulseToken,
+                    bookmarkPulseTarget: tab.secondaryBookmarkPulseTarget,
                     highlights: secondaryDocID.map { store.highlights(for: $0) } ?? [],
                     defaultHighlightColor: store.defaultHighlightColor,
                     highlightRequestToken: tab.highlightSelectionRequestToken,
@@ -284,6 +289,28 @@ public struct PDFReaderView: View {
                     onReadingSpotChange: { spot in
                         tab.secondaryReadingSpot = spot
                     },
+                    onToggleBookmarkAtPoint: secondaryDocID.map { secID in
+                        { pageIndex, point in
+                            if let existing = store.nearbyBookmark(pageIndex: pageIndex, point: point, tolerance: 60, in: secID) {
+                                store.removeBookmark(id: existing.id, in: secID, undoManager: tab.undoManager)
+                            } else {
+                                let title = tab.smartBookmarkTitle(at: pageIndex, point: point, in: secDoc)
+                                let created = store.addBookmark(
+                                    pageIndex: pageIndex,
+                                    title: title,
+                                    point: point,
+                                    in: secID,
+                                    undoManager: tab.undoManager
+                                )
+                                tab.activeBookmarkID = created.id
+                            }
+                        }
+                    },
+                    nearbyBookmarkID: secondaryDocID.map { secID in
+                        { pageIndex, point in
+                            store.nearbyBookmark(pageIndex: pageIndex, point: point, tolerance: 60, in: secID)?.id
+                        }
+                    },
                     onAddHighlights: secondaryDocID.map { secID in
                         { drafts, color in
                             let created = store.addHighlights(
@@ -292,9 +319,7 @@ public struct PDFReaderView: View {
                                 in: secID,
                                 undoManager: tab.undoManager
                             )
-                            if secID == tab.documentID {
-                                tab.activeHighlightID = created.last?.id
-                            }
+                            tab.activeHighlightID = created.last?.id
                         }
                     },
                     onUpdateHighlightColor: secondaryDocID.map { secID in
@@ -307,11 +332,9 @@ public struct PDFReaderView: View {
                             store.updateHighlightNote(id: id, note: note, in: secID, undoManager: tab.undoManager)
                         }
                     },
-                    onSelectHighlight: secondaryDocID.map { secID in
+                    onSelectHighlight: secondaryDocID.map { _ in
                         { id in
-                            if secID == tab.documentID {
-                                tab.activeHighlightID = id
-                            }
+                            tab.activeHighlightID = id
                         }
                     },
                     displayPageLabel: secondaryDocID.map { secID in

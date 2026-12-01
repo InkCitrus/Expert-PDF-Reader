@@ -18,15 +18,19 @@ final class DetachedReaderWindowController: NSObject, NSWindowDelegate {
         session: ReaderWindowSession,
         sourceWindow: NSWindow?,
         screenDropPoint: NSPoint?,
-        tabGrabOffset: NSPoint? = nil
+        tabGrabOffset: NSPoint? = nil,
+        restoredFrame: NSRect? = nil
     ) {
         self.store = store
         self.session = session
         self.screenDropPoint = screenDropPoint
         self.tabGrabOffset = tabGrabOffset
 
-        let baseSize = sourceWindow?.frame.size ?? NSSize(width: 1180, height: 780)
-        let targetScreen = Self.screen(containing: screenDropPoint)
+        let baseSize = restoredFrame?.size ?? sourceWindow?.frame.size ?? NSSize(width: 1180, height: 780)
+        let targetScreen = restoredFrame.flatMap { frame in
+            NSScreen.screens.first { $0.visibleFrame.intersects(frame) }
+        }
+            ?? Self.screen(containing: screenDropPoint)
             ?? sourceWindow?.screen
             ?? NSScreen.main
             ?? NSScreen.screens.first
@@ -38,7 +42,12 @@ final class DetachedReaderWindowController: NSObject, NSWindowDelegate {
         let height = min(max(520, baseSize.height), visibleFrame.height - titlebarHeight)
 
         let origin: NSPoint
-        if let drop = screenDropPoint {
+        if let saved = restoredFrame {
+            origin = NSPoint(
+                x: min(max(visibleFrame.minX, saved.origin.x), visibleFrame.maxX - width),
+                y: min(max(visibleFrame.minY, saved.origin.y), visibleFrame.maxY - height - titlebarHeight)
+            )
+        } else if let drop = screenDropPoint {
             // Keep the unified titlebar under the same cursor position when tearing off a tab.
             let unclampedX = drop.x - min(180, width * 0.25)
             let unclampedY = drop.y - height + MainWindowView.tabStripHeight * 0.5

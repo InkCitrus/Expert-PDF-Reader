@@ -181,10 +181,9 @@ enum PageExporter {
 
     enum PageSelectionMode: Int, CaseIterable {
         case all = 0
-        case current = 1
-        case odd = 2
-        case even = 3
-        case range = 4
+        case odd = 1
+        case even = 2
+        case range = 3
     }
 
     enum ExportError: LocalizedError {
@@ -208,8 +207,31 @@ enum PageExporter {
         let documentTitle: String
         let currentPageIndex: Int
         let usesBookNumbers: Bool
+        let highlights: [HighlightItem]
         let labelForPage: (Int) -> String
         let resolvePage: (String) -> Int?
+
+        init(
+            document: PDFDocument,
+            documentURL: URL?,
+            password: String?,
+            documentTitle: String,
+            currentPageIndex: Int,
+            usesBookNumbers: Bool,
+            highlights: [HighlightItem] = [],
+            labelForPage: @escaping (Int) -> String,
+            resolvePage: @escaping (String) -> Int?
+        ) {
+            self.document = document
+            self.documentURL = documentURL
+            self.password = password
+            self.documentTitle = documentTitle
+            self.currentPageIndex = currentPageIndex
+            self.usesBookNumbers = usesBookNumbers
+            self.highlights = highlights
+            self.labelForPage = labelForPage
+            self.resolvePage = resolvePage
+        }
     }
 
     struct PageSpec: Sendable {
@@ -218,10 +240,30 @@ enum PageExporter {
         let rotation: Int
     }
 
+    struct ImageExportSpec: Sendable {
+        let pageIndex: Int
+        let label: String
+        let cropBox: CGRect
+        let rotation: Int
+    }
+
     struct ImageExportItem: Sendable {
         let pageIndex: Int
         let label: String
         let snapshot: PageImageClipboard.PageSnapshot
+    }
+
+    fileprivate nonisolated static func runCancellableDetached<T: Sendable>(
+        priority: TaskPriority = .userInitiated,
+        operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        try Task.checkCancellation()
+        let detached = Task.detached(priority: priority, operation: operation)
+        return try await withTaskCancellationHandler {
+            try await detached.value
+        } onCancel: {
+            detached.cancel()
+        }
     }
 
     static func sanitizeFilenameComponent(_ raw: String) -> String {
@@ -252,20 +294,29 @@ enum PageExporter {
         mode: PageSelectionMode,
         rangeText: String,
         pageCount: Int,
-        currentPageIndex: Int,
+        usesBookNumbers: Bool = false,
+        labelForPage: ((Int) -> String)? = nil,
         resolvePage: (String) -> Int?
     ) -> [Int]? {
         guard pageCount > 0 else { return nil }
         switch mode {
         case .all:
             return Array(0..<pageCount)
-        case .current:
-            let clamped = max(0, min(pageCount - 1, currentPageIndex))
-            return [clamped]
-        case .odd:
-            return Array(0..<pageCount).filter { $0 % 2 == 0 }
-        case .even:
-            let pages = Array(0..<pageCount).filter { $0 % 2 == 1 }
+        case .odd, .even:
+            let targetRemainder = (mode == .odd) ? 1 : 0
+            if usesBookNumbers, let labelForPage {
+                let numberedPages: [(index: Int, number: Int)] = (0..<pageCount).compactMap { idx in
+                    guard let n = PageNumberLabel.positiveNumber(labelForPage(idx)) else { return nil }
+                    return (idx, n)
+                }
+                if !numberedPages.isEmpty {
+                    let matching = numberedPages
+                        .filter { $0.number % 2 == targetRemainder }
+                        .map(\.index)
+                    return matching.isEmpty ? nil : matching
+                }
+            }
+            let pages = (0..<pageCount).filter { ($0 + 1) % 2 == targetRemainder }
             return pages.isEmpty ? nil : pages
         case .range:
             return PageRangeParser.parse(rangeText, pageCount: pageCount, resolvePage: resolvePage)
@@ -329,26 +380,25 @@ enum PageExporter {
     }
 
     nonisolated static func renderImageData(
-        for snapshot: PageImageClipboard.PageSnapshot,
+        for page: PDFPage,
+        cropBox: CGRect,
+        rotation: Int,
         resolution: ImageResolution,
         format: Format,
         jpegQuality: Double = 0.85
     ) throws -> Data {
         try Task.checkCancellation()
         return try autoreleasepool {
-            guard let document = PDFDocument(data: snapshot.data),
-                  let page = document.page(at: 0),
-                  let pixelSize = resolution.pixelSize(for: snapshot.cropBox, rotation: snapshot.rotation) else {
+            guard let pixelSize = resolution.pixelSize(for: cropBox, rotation: rotation) else {
                 throw ExportError.unavailable
             }
-            defer { withExtendedLifetime(document) {} }
-            page.rotation = snapshot.rotation
-            page.setBounds(snapshot.cropBox, for: .cropBox)
+            page.rotation = rotation
+            page.setBounds(cropBox, for: .cropBox)
 
             let rotated = page.rotation % 180 != 0
             let pageSize = rotated
-                ? CGSize(width: snapshot.cropBox.height, height: snapshot.cropBox.width)
-                : snapshot.cropBox.size
+                ? CGSize(width: cropBox.height, height: cropBox.width)
+                : cropBox.size
             let scale = min(resolution.scale, resolution.maxEdgePixels / max(pageSize.width, pageSize.height))
             let width = Int(pixelSize.width)
             let height = Int(pixelSize.height)
@@ -393,6 +443,79 @@ enum PageExporter {
         }
     }
 
+    nonisolated static func renderImageData(
+        for snapshot: PageImageClipboard.PageSnapshot,
+        resolution: ImageResolution,
+        format: Format,
+        jpegQuality: Double = 0.85
+    ) throws -> Data {
+        try Task.checkCancellation()
+        return try autoreleasepool {
+            guard let document = PDFDocument(data: snapshot.data),
+                  let page = document.page(at: 0) else {
+                throw ExportError.unavailable
+            }
+            defer { withExtendedLifetime(document) {} }
+            return try renderImageData(
+                for: page,
+                cropBox: snapshot.cropBox,
+                rotation: snapshot.rotation,
+                resolution: resolution,
+                format: format,
+                jpegQuality: jpegQuality
+            )
+        }
+    }
+
+    nonisolated static func renderImageData(
+        from url: URL,
+        password: String?,
+        spec: PageSpec,
+        resolution: ImageResolution,
+        format: Format,
+        jpegQuality: Double = 0.85
+    ) throws -> Data {
+        try Task.checkCancellation()
+        return try autoreleasepool {
+            guard let source = PDFDocumentLoader.openCopy(of: url, password: password),
+                  let page = source.page(at: spec.index) else {
+                throw ExportError.unavailable
+            }
+            defer { withExtendedLifetime(source) {} }
+            return try renderImageData(
+                for: page,
+                cropBox: spec.cropBox,
+                rotation: spec.rotation,
+                resolution: resolution,
+                format: format,
+                jpegQuality: jpegQuality
+            )
+        }
+    }
+
+    private nonisolated static func multiPageImageFilenames(
+        pages: [(pageIndex: Int, label: String)],
+        destinationURL: URL,
+        totalPages: Int,
+        format: Format
+    ) -> [String] {
+        let indices = pages.map(\.pageIndex)
+        let isMonotonic = zip(indices, indices.dropFirst()).allSatisfy { $0 < $1 }
+        let stem = destinationURL.deletingPathExtension().lastPathComponent
+        return pages.enumerated().map { orderIndex, entry in
+            multiPageImageFilename(
+                stem: stem,
+                orderIndex: orderIndex,
+                pageIndex: entry.pageIndex,
+                pageLabel: entry.label,
+                totalSelected: pages.count,
+                totalPages: totalPages,
+                isMonotonic: isMonotonic,
+                format: format
+            )
+        }
+    }
+
     static func writeMultiPageImages(
         items: [ImageExportItem],
         destinationURL: URL,
@@ -404,23 +527,15 @@ enum PageExporter {
         onProgress: @escaping @MainActor @Sendable (Int, Int) -> Void = { _, _ in }
     ) async throws -> URL {
         guard !items.isEmpty, format.isImage else { throw ExportError.unavailable }
-        let indices = items.map(\.pageIndex)
-        let isMonotonic = zip(indices, indices.dropFirst()).allSatisfy { $0 < $1 }
-        let stem = destinationURL.deletingPathExtension().lastPathComponent
-        let fileNames = items.enumerated().map { orderIndex, item in
-            multiPageImageFilename(
-                stem: stem,
-                orderIndex: orderIndex,
-                pageIndex: item.pageIndex,
-                pageLabel: item.label,
-                totalSelected: items.count,
-                totalPages: totalPages,
-                isMonotonic: isMonotonic,
-                format: format
-            )
-        }
+        let fileNames = multiPageImageFilenames(
+            pages: items.map { ($0.pageIndex, $0.label) },
+            destinationURL: destinationURL,
+            totalPages: totalPages,
+            format: format
+        )
 
-        let folderURL = try await Task.detached(priority: .userInitiated) { () -> URL in
+        return try await runCancellableDetached(priority: .userInitiated) { () -> URL in
+            try Task.checkCancellation()
             let fm = FileManager.default
             let folder = PageExporter.uniqueExportFolderURL(for: destinationURL, fileManager: fm)
             try fm.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -437,22 +552,130 @@ enum PageExporter {
                     let fileURL = folder.appendingPathComponent(fileNames[index])
                     try data.write(to: fileURL, options: .atomic)
                     PageExporter.applyFinderTags(tagNames, to: fileURL)
-                    await MainActor.run {
-                        onProgress(index + 1, items.count)
+                    if !Task.isCancelled {
+                        await MainActor.run {
+                            onProgress(index + 1, items.count)
+                        }
                     }
                 }
+                try Task.checkCancellation()
                 PageExporter.applyFinderTags(tagNames, to: folder)
                 return folder
             } catch {
                 try? fm.removeItem(at: folder)
                 throw error
             }
-        }.value
-
-        return folderURL
+        }
     }
 
-    nonisolated static func pdfData(from snapshots: [PageImageClipboard.PageSnapshot]) throws -> Data {
+    static func writeMultiPageImages(
+        from url: URL,
+        password: String?,
+        specs: [ImageExportSpec],
+        destinationURL: URL,
+        resolution: ImageResolution,
+        format: Format,
+        jpegQuality: Double,
+        totalPages: Int,
+        tagNames: [String] = [],
+        onProgress: @escaping @MainActor @Sendable (Int, Int) -> Void = { _, _ in }
+    ) async throws -> URL {
+        guard !specs.isEmpty, format.isImage else { throw ExportError.unavailable }
+        let fileNames = multiPageImageFilenames(
+            pages: specs.map { ($0.pageIndex, $0.label) },
+            destinationURL: destinationURL,
+            totalPages: totalPages,
+            format: format
+        )
+
+        return try await runCancellableDetached(priority: .userInitiated) { () -> URL in
+            try Task.checkCancellation()
+            guard let source = PDFDocumentLoader.openCopy(of: url, password: password) else {
+                throw ExportError.unavailable
+            }
+            defer { withExtendedLifetime(source) {} }
+            try Task.checkCancellation()
+
+            let fm = FileManager.default
+            let folder = PageExporter.uniqueExportFolderURL(for: destinationURL, fileManager: fm)
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            var usedIndices = Set<Int>()
+            do {
+                for (index, spec) in specs.enumerated() {
+                    try Task.checkCancellation()
+                    let data: Data = try autoreleasepool {
+                        guard let original = source.page(at: spec.pageIndex) else {
+                            throw ExportError.unavailable
+                        }
+                        let page: PDFPage
+                        if usedIndices.insert(spec.pageIndex).inserted {
+                            page = original
+                        } else if let copied = original.copy() as? PDFPage {
+                            page = copied
+                        } else {
+                            page = original
+                        }
+                        return try PageExporter.renderImageData(
+                            for: page,
+                            cropBox: spec.cropBox,
+                            rotation: spec.rotation,
+                            resolution: resolution,
+                            format: format,
+                            jpegQuality: jpegQuality
+                        )
+                    }
+                    try Task.checkCancellation()
+                    let fileURL = folder.appendingPathComponent(fileNames[index])
+                    try data.write(to: fileURL, options: .atomic)
+                    PageExporter.applyFinderTags(tagNames, to: fileURL)
+                    if !Task.isCancelled {
+                        await MainActor.run {
+                            onProgress(index + 1, specs.count)
+                        }
+                    }
+                }
+                try Task.checkCancellation()
+                PageExporter.applyFinderTags(tagNames, to: folder)
+                return folder
+            } catch {
+                try? fm.removeItem(at: folder)
+                throw error
+            }
+        }
+    }
+
+    nonisolated static func applyHighlights(_ highlights: [HighlightItem], to page: PDFPage) {
+        for item in highlights {
+            let rects = item.rects.map(\.cgRect).filter {
+                $0.width.isFinite && $0.height.isFinite && $0.width > 0.5 && $0.height > 0.5
+            }
+            guard let first = rects.first else { continue }
+            let unionRect = rects.dropFirst().reduce(first) { $0.union($1) }
+            let annotation = PDFAnnotation(bounds: unionRect, forType: .highlight, withProperties: nil)
+            annotation.color = item.color.pdfAnnotationColor
+            annotation.quadrilateralPoints = rects.flatMap { rect -> [NSValue] in
+                let lx = rect.minX - unionRect.minX
+                let rx = rect.maxX - unionRect.minX
+                let by = rect.minY - unionRect.minY
+                let ty = rect.maxY - unionRect.minY
+                return [
+                    NSValue(point: NSPoint(x: lx, y: ty)),
+                    NSValue(point: NSPoint(x: rx, y: ty)),
+                    NSValue(point: NSPoint(x: lx, y: by)),
+                    NSValue(point: NSPoint(x: rx, y: by)),
+                ]
+            }
+            if let note = item.note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
+                annotation.contents = note
+            }
+            page.addAnnotation(annotation)
+        }
+    }
+
+    nonisolated static func pdfData(
+        from snapshots: [PageImageClipboard.PageSnapshot],
+        highlightsByOutputIndex: [Int: [HighlightItem]] = [:]
+    ) throws -> Data {
         guard !snapshots.isEmpty else { throw ExportError.unavailable }
         let output = PDFDocument()
         for (outIndex, snapshot) in snapshots.enumerated() {
@@ -465,6 +688,9 @@ enum PageExporter {
             }
             page.rotation = snapshot.rotation
             page.setBounds(snapshot.cropBox, for: .cropBox)
+            if let pageHighlights = highlightsByOutputIndex[outIndex], !pageHighlights.isEmpty {
+                applyHighlights(pageHighlights, to: page)
+            }
             output.insert(page, at: outIndex)
         }
         try Task.checkCancellation()
@@ -474,11 +700,18 @@ enum PageExporter {
         return data
     }
 
-    nonisolated static func pdfData(from url: URL, password: String?, specs: [PageSpec]) throws -> Data {
+    nonisolated static func pdfData(
+        from url: URL,
+        password: String?,
+        specs: [PageSpec],
+        highlights: [HighlightItem] = []
+    ) throws -> Data {
         guard !specs.isEmpty,
               let source = PDFDocumentLoader.openCopy(of: url, password: password) else {
             throw ExportError.unavailable
         }
+        defer { withExtendedLifetime(source) {} }
+        let highlightsByPage = highlights.isEmpty ? [:] : Dictionary(grouping: highlights, by: \.pageIndex)
         let output = PDFDocument()
         var usedIndices = Set<Int>()
         for (outIndex, spec) in specs.enumerated() {
@@ -498,6 +731,9 @@ enum PageExporter {
             }
             page.rotation = spec.rotation
             page.setBounds(spec.cropBox, for: .cropBox)
+            if let pageHighlights = highlightsByPage[spec.index], !pageHighlights.isEmpty {
+                applyHighlights(pageHighlights, to: page)
+            }
             output.insert(page, at: outIndex)
         }
         try Task.checkCancellation()
@@ -529,9 +765,9 @@ enum PageExporter {
         } catch {
             throw ExportError.unavailable
         }
-        return try await Task.detached(priority: .userInitiated) {
+        return try await runCancellableDetached(priority: .userInitiated) {
             try renderImageData(for: snapshot, resolution: .dpi216, format: .png)
-        }.value
+        }
     }
 
     @MainActor static func beginExportPanel(
@@ -573,6 +809,11 @@ final class PageExportPanelController: NSObject, NSOpenSavePanelDelegate, NSText
     private let formatPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
     private let pagesModePopUp = NSPopUpButton(frame: .zero, pullsDown: false)
     private let rangeField = NSTextField(string: "")
+    private let includeAnnotationsCheckbox = NSButton(
+        checkboxWithTitle: L10n.tr("包含高亮与笔记", "Include Highlights & Notes"),
+        target: nil,
+        action: nil
+    )
     private let resolutionPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
     private let qualitySlider = NSSlider(value: 0.85, minValue: 0.4, maxValue: 1.0, target: nil, action: nil)
     private let qualityValueLabel = NSTextField(labelWithString: "85%")
@@ -581,6 +822,7 @@ final class PageExportPanelController: NSObject, NSOpenSavePanelDelegate, NSText
     private let formatRow = NSView()
     private let pagesRow = NSView()
     private let rangeRow = NSView()
+    private let annotationsRow = NSView()
     private let resolutionRow = NSView()
     private let qualityRow = NSView()
     private let statusRow = NSView()
@@ -588,9 +830,12 @@ final class PageExportPanelController: NSObject, NSOpenSavePanelDelegate, NSText
 
     private var selectedFormat: PageExporter.Format = .pdf
     private var selectedMode: PageExporter.PageSelectionMode
+    private var includeAnnotations: Bool = true
     private var selectedResolution: PageExporter.ImageResolution = .dpi216
     private var jpegQuality: Double = 0.85
     private var pendingFormatRefreshWorkItem: DispatchWorkItem?
+    private var pendingModeRefreshWorkItem: DispatchWorkItem?
+    private let cachedPageLabels: [String]
 
     init(
         context: PageExporter.ExportDocumentContext,
@@ -602,6 +847,7 @@ final class PageExportPanelController: NSObject, NSOpenSavePanelDelegate, NSText
         self.session = session
         self.hostWindow = window
         let pageCount = context.document.pageCount
+        self.cachedPageLabels = (0..<pageCount).map { context.labelForPage($0) }
         let sanitizedPages = (initialPages ?? []).filter { (0..<pageCount).contains($0) }
         self.selectedMode = sanitizedPages.isEmpty ? .all : .range
         super.init()
@@ -610,7 +856,9 @@ final class PageExportPanelController: NSObject, NSOpenSavePanelDelegate, NSText
         rangeField.stringValue = PageRangeParser.format(
             initialRangePages,
             pageCount: pageCount,
-            labelFor: context.labelForPage,
+            labelFor: { [cachedPageLabels] idx in
+                cachedPageLabels.indices.contains(idx) ? cachedPageLabels[idx] : "\(idx + 1)"
+            },
             usesBookNumbers: context.usesBookNumbers,
             resolvePage: context.resolvePage
         )
@@ -619,6 +867,7 @@ final class PageExportPanelController: NSObject, NSOpenSavePanelDelegate, NSText
 
     deinit {
         pendingFormatRefreshWorkItem?.cancel()
+        pendingModeRefreshWorkItem?.cancel()
     }
 
     private func configurePanel() {
@@ -633,9 +882,9 @@ final class PageExportPanelController: NSObject, NSOpenSavePanelDelegate, NSText
         let defaultFilename = PageExporter.suggestedFilename(documentTitle: context.documentTitle, format: .pdf)
         let usesSystemFormatRow: Bool
         if #available(macOS 15.0, *) {
+            panel.nameFieldStringValue = defaultFilename
             panel.showsContentTypes = true
             panel.currentContentType = .pdf
-            panel.nameFieldStringValue = defaultFilename
             usesSystemFormatRow = true
         } else {
             panel.isExtensionHidden = true
@@ -648,17 +897,37 @@ final class PageExportPanelController: NSObject, NSOpenSavePanelDelegate, NSText
             formatPopUp.action = #selector(legacyFormatChanged(_:))
         }
 
-        let currentLabel = context.labelForPage(context.currentPageIndex)
         pagesModePopUp.autoenablesItems = false
         pagesModePopUp.addItems(withTitles: [
             L10n.tr("全部页面", "All Pages"),
-            L10n.parenthetical(L10n.tr("当前页", "Current Page"), currentLabel),
             L10n.tr("奇数页", "Odd Pages"),
             L10n.tr("偶数页", "Even Pages"),
             L10n.tr("指定页码", "Page Range")
         ])
+        let labelLookup: (Int) -> String = { [cachedPageLabels] idx in
+            cachedPageLabels.indices.contains(idx) ? cachedPageLabels[idx] : "\(idx + 1)"
+        }
+        let hasOdd = PageExporter.resolvePageIndices(
+            mode: .odd,
+            rangeText: "",
+            pageCount: context.document.pageCount,
+            usesBookNumbers: context.usesBookNumbers,
+            labelForPage: labelLookup,
+            resolvePage: context.resolvePage
+        ) != nil
+        let hasEven = PageExporter.resolvePageIndices(
+            mode: .even,
+            rangeText: "",
+            pageCount: context.document.pageCount,
+            usesBookNumbers: context.usesBookNumbers,
+            labelForPage: labelLookup,
+            resolvePage: context.resolvePage
+        ) != nil
+        if let oddItem = pagesModePopUp.item(at: PageExporter.PageSelectionMode.odd.rawValue) {
+            oddItem.isEnabled = hasOdd
+        }
         if let evenItem = pagesModePopUp.item(at: PageExporter.PageSelectionMode.even.rawValue) {
-            evenItem.isEnabled = context.document.pageCount >= 2
+            evenItem.isEnabled = hasEven
         }
         pagesModePopUp.selectItem(at: selectedMode.rawValue)
         pagesModePopUp.setAccessibilityLabel(L10n.tr("页面：", "Pages:"))
@@ -669,6 +938,11 @@ final class PageExportPanelController: NSObject, NSOpenSavePanelDelegate, NSText
         rangeField.setAccessibilityLabel(L10n.tr("指定页码", "Page Range"))
         rangeField.font = .systemFont(ofSize: 13)
         rangeField.delegate = self
+
+        includeAnnotationsCheckbox.state = includeAnnotations ? .on : .off
+        includeAnnotationsCheckbox.font = .systemFont(ofSize: 13)
+        includeAnnotationsCheckbox.target = self
+        includeAnnotationsCheckbox.action = #selector(includeAnnotationsChanged)
 
         resolutionPopUp.addItems(withTitles: PageExporter.ImageResolution.allCases.map(\.title))
         resolutionPopUp.selectItem(at: selectedResolution.rawValue)
@@ -688,6 +962,8 @@ final class PageExportPanelController: NSObject, NSOpenSavePanelDelegate, NSText
 
         statusLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
         statusLabel.lineBreakMode = .byTruncatingTail
+        statusLabel.preferredMaxLayoutWidth = 230
+        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let accessory = buildAccessoryView(includeFormatRow: !usesSystemFormatRow)
         accessoryView = accessory
@@ -703,20 +979,24 @@ final class PageExportPanelController: NSObject, NSOpenSavePanelDelegate, NSText
         let trailingInset: CGFloat = 40.5
         let labelGap: CGFloat = 8
         let verticalInset: CGFloat = 14
+        let maxLabelWidth: CGFloat = max(40, formWidth - fieldWidth - labelGap - 28)
 
         var rows: [NSView] = []
         if includeFormatRow {
-            configureLabeledRow(formatRow, title: L10n.tr("格式：", "Format:"), control: formatPopUp, fieldWidth: fieldWidth, gap: labelGap)
+            configureLabeledRow(formatRow, title: L10n.tr("格式：", "Format:"), control: formatPopUp, fieldWidth: fieldWidth, maxLabelWidth: maxLabelWidth, gap: labelGap)
             rows.append(formatRow)
         }
 
-        configureLabeledRow(pagesRow, title: L10n.tr("页面：", "Pages:"), control: pagesModePopUp, fieldWidth: fieldWidth, gap: labelGap)
+        configureLabeledRow(pagesRow, title: L10n.tr("页面：", "Pages:"), control: pagesModePopUp, fieldWidth: fieldWidth, maxLabelWidth: maxLabelWidth, gap: labelGap)
         rows.append(pagesRow)
 
         configureControlOnlyRow(rangeRow, control: rangeField, fieldWidth: fieldWidth)
         rows.append(rangeRow)
 
-        configureLabeledRow(resolutionRow, title: L10n.tr("清晰度：", "Resolution:"), control: resolutionPopUp, fieldWidth: fieldWidth, gap: labelGap)
+        configureControlOnlyRow(annotationsRow, control: includeAnnotationsCheckbox, fieldWidth: fieldWidth)
+        rows.append(annotationsRow)
+
+        configureLabeledRow(resolutionRow, title: L10n.tr("清晰度：", "Resolution:"), control: resolutionPopUp, fieldWidth: fieldWidth, maxLabelWidth: maxLabelWidth, gap: labelGap)
         rows.append(resolutionRow)
 
         let qualityControl = NSStackView(views: [qualitySlider, qualityValueLabel])
@@ -726,7 +1006,7 @@ final class PageExportPanelController: NSObject, NSOpenSavePanelDelegate, NSText
         qualitySlider.translatesAutoresizingMaskIntoConstraints = false
         qualityValueLabel.translatesAutoresizingMaskIntoConstraints = false
         qualityValueLabel.widthAnchor.constraint(equalToConstant: 36).isActive = true
-        configureLabeledRow(qualityRow, title: L10n.tr("质量：", "Quality:"), control: qualityControl, fieldWidth: fieldWidth, gap: labelGap)
+        configureLabeledRow(qualityRow, title: L10n.tr("质量：", "Quality:"), control: qualityControl, fieldWidth: fieldWidth, maxLabelWidth: maxLabelWidth, gap: labelGap)
         rows.append(qualityRow)
 
         configureControlOnlyRow(statusRow, control: statusLabel, fieldWidth: fieldWidth)
@@ -736,6 +1016,7 @@ final class PageExportPanelController: NSObject, NSOpenSavePanelDelegate, NSText
             panel: panel,
             rows: rows,
             rangeRow: rangeRow,
+            annotationsRow: annotationsRow,
             resolutionRow: resolutionRow,
             qualityRow: qualityRow,
             formWidth: formWidth,
@@ -750,6 +1031,7 @@ final class PageExportPanelController: NSObject, NSOpenSavePanelDelegate, NSText
         title: String,
         control: NSView,
         fieldWidth: CGFloat,
+        maxLabelWidth: CGFloat,
         gap: CGFloat
     ) {
         row.translatesAutoresizingMaskIntoConstraints = false
@@ -758,6 +1040,8 @@ final class PageExportPanelController: NSObject, NSOpenSavePanelDelegate, NSText
         label.textColor = .secondaryLabelColor
         label.alignment = .right
         label.translatesAutoresizingMaskIntoConstraints = false
+        label.setContentHuggingPriority(.required, for: .horizontal)
+        label.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
 
         control.translatesAutoresizingMaskIntoConstraints = false
         control.setContentHuggingPriority(.init(200), for: .horizontal)
@@ -771,8 +1055,9 @@ final class PageExportPanelController: NSObject, NSOpenSavePanelDelegate, NSText
             control.topAnchor.constraint(equalTo: row.topAnchor),
             control.bottomAnchor.constraint(equalTo: row.bottomAnchor),
 
-            label.leadingAnchor.constraint(greaterThanOrEqualTo: row.leadingAnchor, constant: 4),
+            label.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 4),
             label.trailingAnchor.constraint(equalTo: control.leadingAnchor, constant: -gap),
+            label.widthAnchor.constraint(lessThanOrEqualToConstant: maxLabelWidth),
             label.centerYAnchor.constraint(equalTo: control.centerYAnchor)
         ])
     }
@@ -784,6 +1069,7 @@ final class PageExportPanelController: NSObject, NSOpenSavePanelDelegate, NSText
         row.addSubview(control)
 
         NSLayoutConstraint.activate([
+            control.leadingAnchor.constraint(equalTo: row.leadingAnchor),
             control.widthAnchor.constraint(equalToConstant: fieldWidth),
             control.trailingAnchor.constraint(equalTo: row.trailingAnchor),
             control.topAnchor.constraint(equalTo: row.topAnchor),
@@ -797,6 +1083,8 @@ final class PageExportPanelController: NSObject, NSOpenSavePanelDelegate, NSText
             guard let self else { return }
             self.pendingFormatRefreshWorkItem?.cancel()
             self.pendingFormatRefreshWorkItem = nil
+            self.pendingModeRefreshWorkItem?.cancel()
+            self.pendingModeRefreshWorkItem = nil
             defer {
                 if Self.activeController === self {
                     Self.activeController = nil
@@ -866,10 +1154,35 @@ final class PageExportPanelController: NSObject, NSOpenSavePanelDelegate, NSText
     }
 
     @objc private func pagesModeChanged() {
+        let previousShowRange = (selectedMode == .range)
         selectedMode = PageExporter.PageSelectionMode(rawValue: pagesModePopUp.indexOfSelectedItem) ?? .all
-        refreshControlStates(animated: true)
-        if selectedMode == .range {
-            panel.makeFirstResponder(rangeField)
+        let nextShowRange = (selectedMode == .range)
+        pendingModeRefreshWorkItem?.cancel()
+        pendingModeRefreshWorkItem = nil
+        updateStatus()
+
+        guard previousShowRange != nextShowRange else { return }
+
+        if panel.isVisible {
+            let shouldFocusRange = nextShowRange
+            let workItem = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.pendingModeRefreshWorkItem = nil
+                    guard self.panel.isVisible else { return }
+                    self.refreshControlStates(animated: true)
+                    if shouldFocusRange && self.selectedMode == .range {
+                        self.panel.makeFirstResponder(self.rangeField)
+                    }
+                }
+            }
+            pendingModeRefreshWorkItem = workItem
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: workItem)
+        } else {
+            refreshControlStates(animated: false)
+            if nextShowRange {
+                panel.makeFirstResponder(rangeField)
+            }
         }
     }
 
@@ -881,6 +1194,10 @@ final class PageExportPanelController: NSObject, NSOpenSavePanelDelegate, NSText
     @objc private func qualityChanged() {
         jpegQuality = qualitySlider.doubleValue
         qualityValueLabel.stringValue = "\(Int((jpegQuality * 100).rounded()))%"
+    }
+
+    @objc private func includeAnnotationsChanged() {
+        includeAnnotations = (includeAnnotationsCheckbox.state == .on)
     }
 
     func controlTextDidChange(_ notification: Notification) {
@@ -916,18 +1233,23 @@ final class PageExportPanelController: NSObject, NSOpenSavePanelDelegate, NSText
             mode: selectedMode,
             rangeText: rangeField.stringValue,
             pageCount: context.document.pageCount,
-            currentPageIndex: context.currentPageIndex,
+            usesBookNumbers: context.usesBookNumbers,
+            labelForPage: { [cachedPageLabels] idx in
+                cachedPageLabels.indices.contains(idx) ? cachedPageLabels[idx] : "\(idx + 1)"
+            },
             resolvePage: context.resolvePage
         )
     }
 
     private func refreshControlStates(animated: Bool) {
         let showRange = selectedMode == .range
+        let showAnnotations = !selectedFormat.isImage
         let showResolution = selectedFormat.isImage
         let showQuality = selectedFormat == .jpeg
         updateStatus()
         accessoryView?.setRowVisibility(
             rangeVisible: showRange,
+            annotationsVisible: showAnnotations,
             resolutionVisible: showResolution,
             qualityVisible: showQuality,
             animated: animated
@@ -988,38 +1310,74 @@ final class PageExportPanelController: NSObject, NSOpenSavePanelDelegate, NSText
         let quality = jpegQuality
         let totalPages = context.document.pageCount
         let labels = indices.map { context.labelForPage($0) }
+        let docURL = context.documentURL
+        let password = context.password
+        let canReadURL = docURL.map { FileManager.default.isReadableFile(atPath: $0.path) } ?? false
         let session = self.session
         let window = self.hostWindow
 
         switch format {
         case .png, .jpeg:
-            let items: [PageExporter.ImageExportItem]
-            do {
-                items = try zip(zip(indices, labels), pages).map { pair, page in
-                    let (index, label) = pair
-                    return PageExporter.ImageExportItem(
-                        pageIndex: index,
-                        label: label,
-                        snapshot: try PageImageClipboard.snapshot(of: page)
-                    )
+            let imageSpecs: [PageExporter.ImageExportSpec] = zip(zip(indices, labels), pages).map { pair, page in
+                let (index, label) = pair
+                let cropBox = SpreadAlignment.unalignedCropBox(for: page, at: index, in: context.document)
+                return PageExporter.ImageExportSpec(
+                    pageIndex: index,
+                    label: label,
+                    cropBox: cropBox,
+                    rotation: page.rotation
+                )
+            }
+            let fallbackItems: [PageExporter.ImageExportItem]?
+            if canReadURL {
+                fallbackItems = nil
+            } else {
+                do {
+                    fallbackItems = try zip(zip(indices, labels), pages).map { pair, page in
+                        let (index, label) = pair
+                        return PageExporter.ImageExportItem(
+                            pageIndex: index,
+                            label: label,
+                            snapshot: try PageImageClipboard.snapshot(of: page)
+                        )
+                    }
+                } catch {
+                    PageExporter.presentError(PageExporter.ExportError.unavailable, in: hostWindow)
+                    return
                 }
-            } catch {
-                PageExporter.presentError(PageExporter.ExportError.unavailable, in: hostWindow)
-                return
             }
 
-            if items.count == 1 {
-                let singleSnapshot = items[0].snapshot
+            if imageSpecs.count == 1 {
+                let singleSpec = imageSpecs[0]
+                let singleSnapshot = fallbackItems?.first?.snapshot
                 let task = Task(priority: .userInitiated) { [weak window, weak session] in
                     do {
-                        let data = try await Task.detached(priority: .userInitiated) {
-                            try PageExporter.renderImageData(
-                                for: singleSnapshot,
-                                resolution: resolution,
-                                format: format,
-                                jpegQuality: quality
-                            )
-                        }.value
+                        let data = try await PageExporter.runCancellableDetached(priority: .userInitiated) {
+                            if let docURL, canReadURL {
+                                let spec = PageExporter.PageSpec(
+                                    index: singleSpec.pageIndex,
+                                    cropBox: singleSpec.cropBox,
+                                    rotation: singleSpec.rotation
+                                )
+                                return try PageExporter.renderImageData(
+                                    from: docURL,
+                                    password: password,
+                                    spec: spec,
+                                    resolution: resolution,
+                                    format: format,
+                                    jpegQuality: quality
+                                )
+                            }
+                            if let singleSnapshot {
+                                return try PageExporter.renderImageData(
+                                    for: singleSnapshot,
+                                    resolution: resolution,
+                                    format: format,
+                                    jpegQuality: quality
+                                )
+                            }
+                            throw PageExporter.ExportError.unavailable
+                        }
                         try Task.checkCancellation()
                         try data.write(to: destinationURL, options: .atomic)
                         PageExporter.applyFinderTags(tagNames, to: destinationURL)
@@ -1046,15 +1404,7 @@ final class PageExportPanelController: NSObject, NSOpenSavePanelDelegate, NSText
             } else {
                 let task = Task(priority: .userInitiated) { [weak window, weak session] in
                     do {
-                        let folderURL = try await PageExporter.writeMultiPageImages(
-                            items: items,
-                            destinationURL: destinationURL,
-                            resolution: resolution,
-                            format: format,
-                            jpegQuality: quality,
-                            totalPages: totalPages,
-                            tagNames: tagNames
-                        ) { completed, total in
+                        let onProgress: @MainActor @Sendable (Int, Int) -> Void = { completed, total in
                             session?.updateExportProgress(
                                 id: exportID,
                                 completed: completed,
@@ -1062,9 +1412,37 @@ final class PageExportPanelController: NSObject, NSOpenSavePanelDelegate, NSText
                                 formatLabel: format.displayName
                             )
                         }
+                        let folderURL: URL
+                        if let docURL, canReadURL {
+                            folderURL = try await PageExporter.writeMultiPageImages(
+                                from: docURL,
+                                password: password,
+                                specs: imageSpecs,
+                                destinationURL: destinationURL,
+                                resolution: resolution,
+                                format: format,
+                                jpegQuality: quality,
+                                totalPages: totalPages,
+                                tagNames: tagNames,
+                                onProgress: onProgress
+                            )
+                        } else if let fallbackItems {
+                            folderURL = try await PageExporter.writeMultiPageImages(
+                                items: fallbackItems,
+                                destinationURL: destinationURL,
+                                resolution: resolution,
+                                format: format,
+                                jpegQuality: quality,
+                                totalPages: totalPages,
+                                tagNames: tagNames,
+                                onProgress: onProgress
+                            )
+                        } else {
+                            throw PageExporter.ExportError.unavailable
+                        }
                         session?.completeExportActivity(
                             id: exportID,
-                            pageCount: items.count,
+                            pageCount: imageSpecs.count,
                             formatLabel: format.displayName,
                             outputURL: folderURL,
                             isFolder: true
@@ -1078,7 +1456,7 @@ final class PageExportPanelController: NSObject, NSOpenSavePanelDelegate, NSText
                 }
                 session?.startExportActivity(
                     id: exportID,
-                    total: items.count,
+                    total: imageSpecs.count,
                     formatLabel: format.displayName,
                     task: task
                 )
@@ -1089,24 +1467,41 @@ final class PageExportPanelController: NSObject, NSOpenSavePanelDelegate, NSText
                 let cropBox = SpreadAlignment.unalignedCropBox(for: page, at: index, in: context.document)
                 return PageExporter.PageSpec(index: index, cropBox: cropBox, rotation: page.rotation)
             }
-            let docURL = context.documentURL
-            let password = context.password
-            let canReadURL = docURL.map { FileManager.default.isReadableFile(atPath: $0.path) } ?? false
+            let exportHighlights = includeAnnotations ? context.highlights : []
             let fallbackSnapshots: [PageImageClipboard.PageSnapshot]? = canReadURL
                 ? nil
                 : (try? pages.map { try PageImageClipboard.snapshot(of: $0) })
+            let fallbackHighlights: [Int: [HighlightItem]] = {
+                guard !canReadURL, !exportHighlights.isEmpty else { return [:] }
+                let byPage = Dictionary(grouping: exportHighlights, by: \.pageIndex)
+                var mapped: [Int: [HighlightItem]] = [:]
+                for (outIdx, spec) in specs.enumerated() {
+                    if let list = byPage[spec.index], !list.isEmpty {
+                        mapped[outIdx] = list
+                    }
+                }
+                return mapped
+            }()
 
             let task = Task(priority: .userInitiated) { [weak window, weak session] in
                 do {
-                    let data = try await Task.detached(priority: .userInitiated) {
+                    let data = try await PageExporter.runCancellableDetached(priority: .userInitiated) {
                         if let docURL, canReadURL {
-                            return try PageExporter.pdfData(from: docURL, password: password, specs: specs)
+                            return try PageExporter.pdfData(
+                                from: docURL,
+                                password: password,
+                                specs: specs,
+                                highlights: exportHighlights
+                            )
                         }
                         if let fallbackSnapshots {
-                            return try PageExporter.pdfData(from: fallbackSnapshots)
+                            return try PageExporter.pdfData(
+                                from: fallbackSnapshots,
+                                highlightsByOutputIndex: fallbackHighlights
+                            )
                         }
                         throw PageExporter.ExportError.unavailable
-                    }.value
+                    }
                     try Task.checkCancellation()
                     try data.write(to: destinationURL, options: .atomic)
                     PageExporter.applyFinderTags(tagNames, to: destinationURL)
@@ -1139,6 +1534,7 @@ private final class PageExportAccessoryView: NSView {
     private weak var panel: NSSavePanel?
     private let rowsStack = NSStackView()
     private let rangeRow: NSView
+    private let annotationsRow: NSView
     private let resolutionRow: NSView
     private let qualityRow: NSView
     private let formWidth: CGFloat
@@ -1153,6 +1549,7 @@ private final class PageExportAccessoryView: NSView {
         panel: NSSavePanel,
         rows: [NSView],
         rangeRow: NSView,
+        annotationsRow: NSView,
         resolutionRow: NSView,
         qualityRow: NSView,
         formWidth: CGFloat,
@@ -1162,6 +1559,7 @@ private final class PageExportAccessoryView: NSView {
     ) {
         self.panel = panel
         self.rangeRow = rangeRow
+        self.annotationsRow = annotationsRow
         self.resolutionRow = resolutionRow
         self.qualityRow = qualityRow
         self.formWidth = formWidth
@@ -1179,7 +1577,6 @@ private final class PageExportAccessoryView: NSView {
         rowsStack.translatesAutoresizingMaskIntoConstraints = false
         for row in rows {
             rowsStack.addArrangedSubview(row)
-            row.widthAnchor.constraint(lessThanOrEqualToConstant: formWidth - 24).isActive = true
         }
         addSubview(rowsStack)
 
@@ -1207,6 +1604,7 @@ private final class PageExportAccessoryView: NSView {
 
     func setRowVisibility(
         rangeVisible: Bool,
+        annotationsVisible: Bool,
         resolutionVisible: Bool,
         qualityVisible: Bool,
         animated: Bool
@@ -1214,23 +1612,28 @@ private final class PageExportAccessoryView: NSView {
         let shouldAnimate = animated && hasMountedInWindow && !AppAnimation.reduceMotion
         let pairs: [(NSView, Bool)] = [
             (rangeRow, rangeVisible),
+            (annotationsRow, annotationsVisible),
             (resolutionRow, resolutionVisible),
             (qualityRow, qualityVisible)
         ]
 
+        var changedAny = false
         var newlyRevealed: [NSView] = []
         for (row, visible) in pairs where row.superview === rowsStack {
-            let wasHidden = row.isHidden
-            row.isHidden = !visible
-            if !visible {
+            let shouldHide = !visible
+            guard row.isHidden != shouldHide else { continue }
+            changedAny = true
+            row.isHidden = shouldHide
+            if shouldHide {
                 row.alphaValue = 0
-            } else if wasHidden && shouldAnimate {
+            } else if shouldAnimate {
                 row.alphaValue = 0
                 newlyRevealed.append(row)
             } else {
                 row.alphaValue = 1
             }
         }
+        guard changedAny else { return }
 
         if shouldAnimate && !newlyRevealed.isEmpty {
             NSAnimationContext.runAnimationGroup { ctx in

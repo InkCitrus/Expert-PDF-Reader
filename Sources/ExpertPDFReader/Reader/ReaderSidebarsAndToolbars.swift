@@ -13,18 +13,34 @@ public struct ReaderLeftSidebarView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appAccentColor) private var accent
     @State private var outlineFilterText: String = ""
+    @State private var bookmarkFilterText: String = ""
     @State private var isFilterExpanded: Bool = false
+    @State private var isBookmarkFilterExpanded: Bool = false
     @State private var hasOutlineNodes: Bool = false
     @FocusState private var isFilterFocused: Bool
+    @FocusState private var isBookmarkFilterFocused: Bool
     private var isDark: Bool { colorScheme == .dark }
 
     public static let width: CGFloat = 240
+
+    private var hasBookmarksOrHighlights: Bool {
+        let docID = tab.activeThumbnailSource.documentID
+        return !store.bookmarks(for: docID).isEmpty || !store.highlights(for: docID).isEmpty
+    }
 
     private func collapseFilter() {
         isFilterFocused = false
         withAnimation(AppAnimation.snappy) {
             outlineFilterText = ""
             isFilterExpanded = false
+        }
+    }
+
+    private func collapseBookmarkFilter() {
+        isBookmarkFilterFocused = false
+        withAnimation(AppAnimation.snappy) {
+            bookmarkFilterText = ""
+            isBookmarkFilterExpanded = false
         }
     }
 
@@ -42,9 +58,19 @@ public struct ReaderLeftSidebarView: View {
                     }
                 }
             }
+            .onChange(of: isBookmarkFilterFocused) { _, focused in
+                if !focused && bookmarkFilterText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    withAnimation(AppAnimation.snappy) {
+                        isBookmarkFilterExpanded = false
+                    }
+                }
+            }
             .onChange(of: tab.activeSidebarTab) { _, newTab in
                 if newTab != .outline && outlineFilterText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     isFilterExpanded = false
+                }
+                if newTab != .bookmarks && bookmarkFilterText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    isBookmarkFilterExpanded = false
                 }
             }
             .onChange(of: hasOutlineNodes) { _, available in
@@ -52,6 +78,57 @@ public struct ReaderLeftSidebarView: View {
                     collapseFilter()
                 }
             }
+            .onChange(of: hasBookmarksOrHighlights) { _, available in
+                if !available && isBookmarkFilterExpanded {
+                    collapseBookmarkFilter()
+                }
+            }
+    }
+
+    private func sidebarFilterBar(
+        placeholder: String,
+        text: Binding<String>,
+        focused: FocusState<Bool>.Binding,
+        onCollapse: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(AppPalette.labelTertiary(isDark))
+
+            TextField(placeholder, text: text)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12))
+                .foregroundColor(AppPalette.labelPrimary(isDark))
+                .tint(accent)
+                .focused(focused)
+                .onExitCommand { onCollapse() }
+
+            Button {
+                onCollapse()
+            } label: {
+                Image(systemName: text.wrappedValue.isEmpty ? "xmark" : "xmark.circle.fill")
+                    .font(.system(size: text.wrappedValue.isEmpty ? 10 : 11, weight: .semibold))
+                    .foregroundColor(AppPalette.labelTertiary(isDark))
+                    .frame(width: 16, height: 16)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(L10n.tr("关闭", "Close"))
+            .accessibilityLabel(Text(L10n.tr("关闭", "Close")))
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 26)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.045))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.07), lineWidth: 0.5)
+        )
+        .padding(.horizontal, 8)
+        .transition(.opacity.combined(with: .scale(scale: 0.98)))
     }
 
     private var documentSummary: some View {
@@ -69,44 +146,19 @@ public struct ReaderLeftSidebarView: View {
 
             Group {
                 if tab.activeSidebarTab == .outline && isFilterExpanded {
-                    HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundColor(AppPalette.labelTertiary(isDark))
-
-                        TextField(L10n.tr("筛选目录…", "Filter outline…"), text: $outlineFilterText)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 12))
-                            .foregroundColor(AppPalette.labelPrimary(isDark))
-                            .tint(accent)
-                            .focused($isFilterFocused)
-                            .onExitCommand { collapseFilter() }
-
-                        Button {
-                            collapseFilter()
-                        } label: {
-                            Image(systemName: outlineFilterText.isEmpty ? "xmark" : "xmark.circle.fill")
-                                .font(.system(size: outlineFilterText.isEmpty ? 10 : 11, weight: .semibold))
-                                .foregroundColor(AppPalette.labelTertiary(isDark))
-                                .frame(width: 16, height: 16)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help(L10n.tr("关闭", "Close"))
-                        .accessibilityLabel(Text(L10n.tr("关闭", "Close")))
-                    }
-                    .padding(.horizontal, 8)
-                    .frame(height: 26)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.045))
+                    sidebarFilterBar(
+                        placeholder: L10n.tr("筛选目录…", "Filter outline…"),
+                        text: $outlineFilterText,
+                        focused: $isFilterFocused,
+                        onCollapse: collapseFilter
                     )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .strokeBorder(isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.07), lineWidth: 0.5)
+                } else if tab.activeSidebarTab == .bookmarks && isBookmarkFilterExpanded {
+                    sidebarFilterBar(
+                        placeholder: L10n.tr("筛选文字或页码…", "Filter text or page…"),
+                        text: $bookmarkFilterText,
+                        focused: $isBookmarkFilterFocused,
+                        onCollapse: collapseBookmarkFilter
                     )
-                    .padding(.horizontal, 8)
-                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
                 } else {
                     HStack(spacing: 6) {
                         Text(tab.activeSidebarTab.title)
@@ -124,6 +176,7 @@ public struct ReaderLeftSidebarView: View {
             }
             .animation(AppAnimation.sidebarSwitch, value: tab.activeSidebarTab)
             .animation(AppAnimation.snappy, value: isFilterExpanded)
+            .animation(AppAnimation.snappy, value: isBookmarkFilterExpanded)
             .frame(height: 34)
 
             Rectangle()
@@ -144,7 +197,7 @@ public struct ReaderLeftSidebarView: View {
                         hasOutlineNodes: $hasOutlineNodes
                     )
                 case .bookmarks:
-                    PDFBookmarksPanel(store: store, tab: tab, isDark: isDark)
+                    PDFBookmarksPanel(store: store, tab: tab, filterText: $bookmarkFilterText, isDark: isDark)
                 }
             }
             .id(tab.activeSidebarTab)
@@ -188,7 +241,20 @@ public struct ReaderLeftSidebarView: View {
                 }
             }
         case .bookmarks:
-            EmptyView()
+            if hasBookmarksOrHighlights {
+                PanelHeaderIconButton(
+                    icon: "magnifyingglass",
+                    tooltip: L10n.tr("筛选书签与批注…", "Filter bookmarks & notes…"),
+                    isDark: isDark
+                ) {
+                    withAnimation(AppAnimation.snappy) {
+                        isBookmarkFilterExpanded = true
+                    }
+                    DispatchQueue.main.async {
+                        isBookmarkFilterFocused = true
+                    }
+                }
+            }
         }
     }
 }
@@ -518,7 +584,8 @@ struct PageThumbnailCell: View {
                         in: targetWindow,
                         initialPages: orderedSelection,
                         source: source,
-                        session: store.windowSession(forTabID: tab.id)
+                        session: store.windowSession(forTabID: tab.id),
+                        highlights: store.highlights(for: source.documentID)
                     )
                 }
                 .disabled(!canCopyPage)
@@ -595,7 +662,8 @@ struct PageThumbnailCell: View {
                         in: targetWindow,
                         initialPages: [pageIndex],
                         source: source,
-                        session: store.windowSession(forTabID: tab.id)
+                        session: store.windowSession(forTabID: tab.id),
+                        highlights: store.highlights(for: source.documentID)
                     )
                 }
                 .disabled(!canCopyPage)
@@ -606,10 +674,141 @@ struct PageThumbnailCell: View {
 
 // MARK: - 3. PDFBookmarksPanel (Minimalist Unified Flat List: Bookmarks + Highlights + Inline Notes)
 
+enum BookmarkAnnotationFilter {
+    private static let foldOptions: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
+
+    static func parseExplicitPageFilter(
+        _ token: String,
+        pageCount: Int,
+        resolvePage: (String) -> Int?
+    ) -> Set<Int>? {
+        guard pageCount > 0 else { return nil }
+        var normalized = (token.applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? token)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else { return nil }
+
+        var isExplicitPageSyntax = false
+        let lower = normalized.lowercased()
+        for prefix in ["page:", "page", "p.", "p:", "p", "#", "第"] {
+            if lower.hasPrefix(prefix), normalized.count > prefix.count {
+                normalized = String(normalized.dropFirst(prefix.count))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                isExplicitPageSyntax = true
+                break
+            }
+        }
+        for suffix in ["页", "頁"] {
+            if normalized.hasSuffix(suffix), normalized.count > suffix.count {
+                normalized = String(normalized.dropLast(suffix.count))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                isExplicitPageSyntax = true
+                break
+            }
+        }
+
+        let rangeDashes = CharacterSet(charactersIn: "-–—~～−")
+        if normalized.rangeOfCharacter(from: rangeDashes) != nil {
+            isExplicitPageSyntax = true
+        }
+        guard isExplicitPageSyntax,
+              let indices = PageRangeParser.parse(normalized, pageCount: pageCount, resolvePage: resolvePage) else {
+            return nil
+        }
+        return Set(indices)
+    }
+
+    static func tokens(from query: String) -> [String] {
+        var prepared = (query.applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? query)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prepared.isEmpty else { return [] }
+        // Merge two-word page queries ("page 12", "p 12", "第 12 页") into single explicit page tokens.
+        prepared = prepared.replacingOccurrences(
+            of: #"(?i)\b(?:page|p)\s+(?=\(?\d+(?:\s*[-–—~～−]\s*\(?\d+\)?)?)"#,
+            with: "p",
+            options: .regularExpression
+        )
+        prepared = prepared.replacingOccurrences(
+            of: #"第\s*(\d+(?:\s*[-–—~～−]\s*\d+)?)\s*([页頁]?)"#,
+            with: "第$1$2",
+            options: .regularExpression
+        )
+        return prepared.split(whereSeparator: \.isWhitespace).map(String.init)
+    }
+
+    static func matches(
+        query: String,
+        pageIndex: Int,
+        pageLabel: String,
+        pageCount: Int,
+        resolvePage: (String) -> Int?,
+        bookmarkTitle: String? = nil,
+        highlightText: String? = nil,
+        highlightNote: String? = nil,
+        highlightColor: HighlightColor? = nil,
+        isBookmark: Bool
+    ) -> Bool {
+        let queryTokens = tokens(from: query)
+        guard !queryTokens.isEmpty else { return true }
+
+        let foldedLabel = pageLabel.folding(options: foldOptions, locale: .current)
+        let physicalPage = "\(pageIndex + 1)"
+
+        return queryTokens.allSatisfy { token in
+            if let explicitPages = parseExplicitPageFilter(token, pageCount: pageCount, resolvePage: resolvePage) {
+                return explicitPages.contains(pageIndex)
+            }
+
+            let foldedToken = token.folding(options: foldOptions, locale: .current)
+            if resolvePage(token) == pageIndex || foldedLabel == foldedToken || physicalPage == foldedToken {
+                return true
+            }
+            if let bookmarkTitle, PDFOutlinePanel.tokenMatches(token, in: bookmarkTitle) {
+                return true
+            }
+            if let highlightText, PDFOutlinePanel.tokenMatches(token, in: highlightText) {
+                return true
+            }
+            if let highlightNote, PDFOutlinePanel.tokenMatches(token, in: highlightNote) {
+                return true
+            }
+            if let highlightColor {
+                if PDFOutlinePanel.tokenMatches(token, in: highlightColor.title)
+                    || highlightColor.rawValue.lowercased() == foldedToken.lowercased() {
+                    return true
+                }
+            }
+            let lowerToken = foldedToken.lowercased()
+            if isBookmark && ["bookmark", "bookmarks", "书签", "書籤"].contains(lowerToken) {
+                return true
+            }
+            if !isBookmark && ["highlight", "highlights", "高亮"].contains(lowerToken) {
+                return true
+            }
+            if let highlightNote, !highlightNote.isEmpty, ["note", "notes", "笔记", "筆記"].contains(lowerToken) {
+                return true
+            }
+            return false
+        }
+    }
+}
+
 struct PDFBookmarksPanel: View {
     @ObservedObject var store: AppStore
     @ObservedObject var tab: DocumentTabState
+    @Binding var filterText: String
     let isDark: Bool
+
+    init(
+        store: AppStore,
+        tab: DocumentTabState,
+        filterText: Binding<String> = .constant(""),
+        isDark: Bool
+    ) {
+        self._store = ObservedObject(wrappedValue: store)
+        self._tab = ObservedObject(wrappedValue: tab)
+        self._filterText = filterText
+        self.isDark = isDark
+    }
 
     private enum FlatItem: Identifiable {
         case bookmark(BookmarkItem)
@@ -647,20 +846,19 @@ struct PDFBookmarksPanel: View {
     @State private var editingBookmarkID: UUID?
     @State private var popoverHighlightID: UUID?
 
-    private func resolvedActiveBookmarkID(in items: [BookmarkItem]) -> UUID? {
-        let samePage = items.filter { $0.pageIndex == tab.currentPageIndex }
-        guard !samePage.isEmpty else { return nil }
-        if samePage.count == 1 { return samePage[0].id }
-        if let pinned = tab.activeBookmarkID, samePage.contains(where: { $0.id == pinned }) {
-            return pinned
-        }
-        let lineY = Double(tab.readingLocation.readingLineY)
-        return samePage.min(by: { lhs, rhs in
-            abs((lhs.pageY ?? .infinity) - lineY) < abs((rhs.pageY ?? .infinity) - lineY)
-        })?.id ?? samePage.first?.id
+    private func resolvedActiveBookmarkID(
+        in items: [BookmarkItem],
+        source: ReaderThumbnailSource
+    ) -> UUID? {
+        items.first { $0.pageIndex == source.pageIndex }?.id
     }
 
-    private func unifiedItems(bookmarks: [BookmarkItem], highlights: [HighlightItem]) -> [FlatItem] {
+    private func unifiedItems(
+        bookmarks: [BookmarkItem],
+        highlights: [HighlightItem],
+        source: ReaderThumbnailSource,
+        isSecondary: Bool
+    ) -> [FlatItem] {
         var combined: [FlatItem] = bookmarks.map(FlatItem.bookmark)
         combined.append(contentsOf: highlights.map(FlatItem.highlight))
         combined.sort { lhs, rhs in
@@ -668,14 +866,49 @@ struct PDFBookmarksPanel: View {
             if abs(lhs.sortY - rhs.sortY) > 1 { return lhs.sortY > rhs.sortY }
             return lhs.createdAt < rhs.createdAt
         }
-        return combined
+        let trimmed = filterText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return combined }
+
+        let pageCount = source.document.pageCount
+        let resolvePage: (String) -> Int? = { token in
+            tab.pageIndex(forPageInput: token, inSecondaryPane: isSecondary)
+        }
+        return combined.filter { entry in
+            let label = tab.thumbnailPageNumber(at: entry.pageIndex, in: source.document)
+            switch entry {
+            case .bookmark(let bm):
+                return BookmarkAnnotationFilter.matches(
+                    query: trimmed,
+                    pageIndex: bm.pageIndex,
+                    pageLabel: label,
+                    pageCount: pageCount,
+                    resolvePage: resolvePage,
+                    bookmarkTitle: bm.title,
+                    isBookmark: true
+                )
+            case .highlight(let hl):
+                return BookmarkAnnotationFilter.matches(
+                    query: trimmed,
+                    pageIndex: hl.pageIndex,
+                    pageLabel: label,
+                    pageCount: pageCount,
+                    resolvePage: resolvePage,
+                    highlightText: hl.text,
+                    highlightNote: hl.note,
+                    highlightColor: hl.color,
+                    isBookmark: false
+                )
+            }
+        }
     }
 
     var body: some View {
-        let bookmarks = store.bookmarks(for: tab.documentID)
-        let highlights = store.highlights(for: tab.documentID)
-        let activeBookmarkID = resolvedActiveBookmarkID(in: bookmarks)
-        let pageBookmarkCounts = Dictionary(grouping: bookmarks, by: \.pageIndex).mapValues(\.count)
+        let source = tab.activeThumbnailSource
+        let docID = source.documentID
+        let isSecondary = tab.targetsSecondaryPane
+        let bookmarks = store.bookmarks(for: docID)
+        let highlights = store.highlights(for: docID)
+        let activeBookmarkID = resolvedActiveBookmarkID(in: bookmarks, source: source)
 
         VStack(spacing: 0) {
             if bookmarks.isEmpty && highlights.isEmpty {
@@ -687,38 +920,53 @@ struct PDFBookmarksPanel: View {
                 )
                 .frame(maxHeight: .infinity)
             } else {
-                let items = unifiedItems(bookmarks: bookmarks, highlights: highlights)
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(items) { entry in
-                            switch entry {
-                            case .bookmark(let bm):
-                                bookmarkRow(
-                                    bm,
-                                    isCurrent: bm.id == activeBookmarkID,
-                                    showsRegionSubtitle: (pageBookmarkCounts[bm.pageIndex] ?? 0) > 1
-                                )
-                            case .highlight(let hl):
-                                highlightRow(hl)
+                let items = unifiedItems(bookmarks: bookmarks, highlights: highlights, source: source, isSecondary: isSecondary)
+                if items.isEmpty {
+                    PanelEmptyState(
+                        icon: "magnifyingglass",
+                        title: L10n.tr("没有匹配的书签或批注", "No Matching Bookmarks or Notes"),
+                        subtitle: L10n.tr("可按关键词、页码（如 12、p12、10-20）或颜色筛选", "Filter by keyword, page (e.g. 12, p12, 10-20), or color"),
+                        isDark: isDark
+                    )
+                    .frame(maxHeight: .infinity)
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 2) {
+                            ForEach(items) { entry in
+                                switch entry {
+                                case .bookmark(let bm):
+                                    bookmarkRow(
+                                        bm,
+                                        source: source,
+                                        isSecondary: isSecondary,
+                                        isCurrent: bm.id == activeBookmarkID
+                                    )
+                                case .highlight(let hl):
+                                    highlightRow(hl, source: source, isSecondary: isSecondary)
+                                }
                             }
                         }
+                        .padding(.vertical, 6)
                     }
-                    .padding(.vertical, 6)
                 }
             }
         }
     }
 
-    private func bookmarkRow(_ bm: BookmarkItem, isCurrent: Bool, showsRegionSubtitle: Bool) -> some View {
-        let regionLabel = (showsRegionSubtitle && bm.destinationPoint != nil) ? tab.bookmarkRegionLabel(for: bm) : nil
+    private func bookmarkRow(
+        _ bm: BookmarkItem,
+        source: ReaderThumbnailSource,
+        isSecondary: Bool,
+        isCurrent: Bool
+    ) -> some View {
+        let docID = source.documentID
         return BookmarkRowView(
             bookmark: bm,
-            pageLabel: tab.displayPageNumber(at: bm.pageIndex),
-            regionLabel: regionLabel,
+            pageLabel: tab.thumbnailPageNumber(at: bm.pageIndex, in: source.document),
             isCurrent: isCurrent,
             isEditing: editingBookmarkID == bm.id,
             isDark: isDark,
-            onSelect: { tab.navigateToBookmark(bm) },
+            onSelect: { tab.navigateToBookmark(bm, inSecondaryPane: isSecondary) },
             onBeginRename: {
                 popoverHighlightID = nil
                 editingBookmarkID = bm.id
@@ -729,19 +977,23 @@ struct PDFBookmarksPanel: View {
                     store.renameBookmark(
                         id: bm.id,
                         newTitle: newTitle,
-                        in: tab.documentID,
+                        in: docID,
                         undoManager: tab.undoManager
                     )
                 }
             },
             onDelete: {
                 if editingBookmarkID == bm.id { editingBookmarkID = nil }
-                store.removeBookmark(id: bm.id, in: tab.documentID, undoManager: tab.undoManager)
+                store.removeBookmark(id: bm.id, in: docID, undoManager: tab.undoManager)
             }
         )
     }
 
-    private func highlightRow(_ item: HighlightItem) -> some View {
+    private func highlightRow(
+        _ item: HighlightItem,
+        source: ReaderThumbnailSource,
+        isSecondary: Bool
+    ) -> some View {
         let isPresented = Binding<Bool>(
             get: { popoverHighlightID == item.id },
             set: { presented in
@@ -753,16 +1005,17 @@ struct PDFBookmarksPanel: View {
                 }
             }
         )
+        let docID = source.documentID
         return HighlightRowView(
             item: item,
-            pageLabel: tab.displayPageNumber(at: item.pageIndex),
-            isCurrent: item.id == tab.activeHighlightID && item.pageIndex == tab.currentPageIndex,
+            pageLabel: tab.thumbnailPageNumber(at: item.pageIndex, in: source.document),
+            isCurrent: item.id == tab.activeHighlightID && item.pageIndex == source.pageIndex,
             isPopoverPresented: isPresented,
             isDark: isDark,
-            onSelect: { tab.navigateToHighlight(item) },
+            onSelect: { tab.navigateToHighlight(item, inSecondaryPane: isSecondary) },
             onSelectAndPresent: {
                 editingBookmarkID = nil
-                tab.navigateToHighlight(item)
+                tab.navigateToHighlight(item, inSecondaryPane: isSecondary)
                 if popoverHighlightID != nil && popoverHighlightID != item.id {
                     popoverHighlightID = nil
                     DispatchQueue.main.async {
@@ -780,7 +1033,7 @@ struct PDFBookmarksPanel: View {
                 store.updateHighlightColor(
                     id: item.id,
                     color: color,
-                    in: tab.documentID,
+                    in: docID,
                     undoManager: tab.undoManager
                 )
             },
@@ -788,7 +1041,7 @@ struct PDFBookmarksPanel: View {
                 store.updateHighlightNote(
                     id: item.id,
                     note: newNote,
-                    in: tab.documentID,
+                    in: docID,
                     undoManager: tab.undoManager
                 )
             },
@@ -796,7 +1049,7 @@ struct PDFBookmarksPanel: View {
                 store.updateHighlightNote(
                     id: item.id,
                     note: nil,
-                    in: tab.documentID,
+                    in: docID,
                     undoManager: tab.undoManager
                 )
             },
@@ -804,7 +1057,7 @@ struct PDFBookmarksPanel: View {
                 if popoverHighlightID == item.id { popoverHighlightID = nil }
                 store.removeHighlight(
                     id: item.id,
-                    in: tab.documentID,
+                    in: docID,
                     undoManager: tab.undoManager
                 )
             }
@@ -815,7 +1068,6 @@ struct PDFBookmarksPanel: View {
 struct BookmarkRowView: View {
     let bookmark: BookmarkItem
     let pageLabel: String
-    let regionLabel: String?
     let isCurrent: Bool
     let isEditing: Bool
     let isDark: Bool
@@ -854,20 +1106,12 @@ struct BookmarkRowView: View {
                 )
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                HStack(spacing: 4) {
-                    Text(bookmark.title)
-                        .font(.system(size: 12.5, weight: isCurrent ? .semibold : .regular))
-                        .foregroundColor(isCurrent ? AppPalette.labelPrimary(isDark) : AppPalette.labelSecondary(isDark))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    if let regionLabel {
-                        Text("· \(regionLabel)")
-                            .font(.system(size: 10.5))
-                            .foregroundColor(AppPalette.labelQuaternary(isDark))
-                            .lineLimit(1)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                Text(bookmark.title)
+                    .font(.system(size: 12.5, weight: isCurrent ? .semibold : .regular))
+                    .foregroundColor(isCurrent ? AppPalette.labelPrimary(isDark) : AppPalette.labelSecondary(isDark))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             if !isEditing {

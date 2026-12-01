@@ -153,6 +153,8 @@ public final class AppStore: ObservableObject {
         didSet { saveOpenTabs() }
     }
     private var detachedWindowControllers: [UUID: DetachedReaderWindowController] = [:]
+    private var pendingRestoredWindowFrames: [UUID: NSRect] = [:]
+    private var didPresentRestoredDetachedWindows = false
     private var isTerminating = false
 
     public var allWindowSessions: [ReaderWindowSession] {
@@ -204,6 +206,20 @@ public final class AppStore: ObservableObject {
     public var openPrimaryWindowHandler: (() -> Void)?
 
     public func ensureSessionWindowVisible(_ targetSession: ReaderWindowSession) {
+        if !targetSession.isPrimary && targetSession.nsWindow == nil
+            && detachedWindowControllers[targetSession.id] == nil
+            && detachedSessions.contains(where: { $0.id == targetSession.id }) {
+            let controller = DetachedReaderWindowController(
+                store: self,
+                session: targetSession,
+                sourceWindow: primarySession.nsWindow,
+                screenDropPoint: nil,
+                restoredFrame: pendingRestoredWindowFrames.removeValue(forKey: targetSession.id)
+            )
+            detachedWindowControllers[targetSession.id] = controller
+            controller.showWindow()
+            return
+        }
         if let win = targetSession.nsWindow {
             if win.isMiniaturized {
                 win.deminiaturize(nil)
@@ -229,6 +245,8 @@ public final class AppStore: ObservableObject {
     @Published public private(set) var favoriteDocumentIDs: Set<DocumentID> = []
     @Published public private(set) var bookmarksByDocument: [String: [BookmarkItem]] = [:]
     @Published public private(set) var highlightsByDocument: [String: [HighlightItem]] = [:]
+    private var encodedBookmarksByDocument: [String: Data] = [:]
+    private var encodedHighlightsByDocument: [String: Data] = [:]
     @Published public var defaultHighlightColor: HighlightColor = .yellow {
         didSet {
             UserDefaults.standard.set(defaultHighlightColor.rawValue, forKey: Keys.defaultHighlightColor)
@@ -310,7 +328,48 @@ public final class AppStore: ObservableObject {
         static let openTabs = "expertPDFReader.OpenTabs"
         static let selectedTab = "expertPDFReader.SelectedTab"
         static let tabGroups = "expertPDFReader.TabGroups"
+        static let windowSessions = "expertPDFReader.WindowSessions"
         static let closedTabs = "expertPDFReader.ClosedTabs"
+    }
+
+    private struct SavedWindowFrame: Codable, Equatable {
+        let x: Double
+        let y: Double
+        let width: Double
+        let height: Double
+
+        init(rect: NSRect) {
+            self.x = Double(rect.origin.x)
+            self.y = Double(rect.origin.y)
+            self.width = Double(rect.size.width)
+            self.height = Double(rect.size.height)
+        }
+
+        var nsRect: NSRect {
+            NSRect(x: x, y: y, width: width, height: height)
+        }
+    }
+
+    private struct SavedWindowTab: Codable, Equatable {
+        let path: String
+        var isClearMarginsEnabled: Bool
+        var isLeftSidebarVisible: Bool
+        var activeSidebarTab: ReaderSidebarTab
+        var splitState: DocumentTabState.SplitViewSnapshot?
+    }
+
+    private struct SavedWindowSession: Codable {
+        let isPrimary: Bool
+        let hasHomeTab: Bool
+        let tabs: [SavedWindowTab]
+        let selectedTabPath: String?
+        let tabGroups: [SavedTabGroup]
+        let frame: SavedWindowFrame?
+    }
+
+    private struct SavedAppSession: Codable {
+        let windows: [SavedWindowSession]
+        let activeWindowIndex: Int
     }
 
     private struct PersistedRecentEntry: Codable {
@@ -1021,6 +1080,7 @@ public final class AppStore: ObservableObject {
 
         detachedSessions.remove(at: idx)
         detachedWindowControllers.removeValue(forKey: sessionID)
+        pendingRestoredWindowFrames.removeValue(forKey: sessionID)
 
         if activeWindowSessionID == sessionID {
             activeWindowSessionID = detachedSessions.last?.id ?? primarySession.id
@@ -1057,7 +1117,7 @@ public final class AppStore: ObservableObject {
             closedTabs.removeFirst(closedTabs.count - Self.maxClosedTabs)
         }
         saveClosedTabs()
-        savePersistedState()
+        saveLibraryState()
     }
 
     private func removeClosedTabEntries(for docID: DocumentID) {
@@ -1199,7 +1259,7 @@ public final class AppStore: ObservableObject {
                 documents[idx].isFavorite = isFavorite
             }
         }
-        savePersistedState()
+        saveLibraryState()
     }
 
     public func toggleFavorite(id: DocumentID) {
@@ -1214,7 +1274,7 @@ public final class AppStore: ObservableObject {
                 documents.removeAll(where: { $0.documentID == id })
             }
         }
-        savePersistedState()
+        saveLibraryState()
         rebuildFileWatchers()
     }
 
@@ -1237,7 +1297,7 @@ public final class AppStore: ObservableObject {
             recentDocumentIDs.removeAll()
             documents.removeAll(where: { !favoriteDocumentIDs.contains($0.documentID) })
         }
-        savePersistedState()
+        saveLibraryState()
         rebuildFileWatchers()
     }
 
@@ -1249,7 +1309,7 @@ public final class AppStore: ObservableObject {
             }
             documents.removeAll(where: { !recentDocumentIDs.contains($0.documentID) })
         }
-        savePersistedState()
+        saveLibraryState()
         rebuildFileWatchers()
     }
 
@@ -1404,10 +1464,19 @@ public final class AppStore: ObservableObject {
         actionName: String,
         undoManager: UndoManager?
     ) {
-        let previousList = bookmarksByDocument[documentID.normalizedPath] ?? []
+        let key = documentID.normalizedPath
+        let previousList = bookmarksByDocument[key] ?? []
         guard newList != previousList else { return }
-        bookmarksByDocument[documentID.normalizedPath] = newList
-        savePersistedState()
+        if newList.isEmpty {
+            bookmarksByDocument.removeValue(forKey: key)
+        } else {
+            bookmarksByDocument[key] = newList
+        }
+        saveBookmarks(forDocumentKey: key)
+        if !newList.isEmpty && fileBookmarks[key] == nil {
+            rememberFileBookmark(for: documentID.url)
+            saveFileBookmarks()
+        }
         let targetUndo = undoManager ?? self.undoManager(for: documentID)
         if let targetUndo {
             targetUndo.registerUndo(withTarget: self) { store in
@@ -1438,22 +1507,46 @@ public final class AppStore: ObservableObject {
         }
     }
 
+    private static func deduplicateBookmarks(_ list: inout [BookmarkItem]) -> Bool {
+        guard list.count > 1 else { return false }
+        var byPage: [Int: BookmarkItem] = [:]
+        for item in list {
+            if let existing = byPage[item.pageIndex] {
+                let defaultTitle = L10n.defaultBookmarkTitle(pageNumber: item.pageIndex + 1)
+                let existingCustom = existing.title != defaultTitle
+                let candidateCustom = item.title != defaultTitle
+                let preferCandidate: Bool
+                if candidateCustom != existingCustom {
+                    preferCandidate = candidateCustom
+                } else if item.createdAt != existing.createdAt {
+                    preferCandidate = item.createdAt > existing.createdAt
+                } else {
+                    preferCandidate = false
+                }
+                if preferCandidate {
+                    byPage[item.pageIndex] = item
+                }
+            } else {
+                byPage[item.pageIndex] = item
+            }
+        }
+        guard byPage.count < list.count else { return false }
+        list = Array(byPage.values)
+        sortBookmarks(&list)
+        return true
+    }
+
+    public func bookmark(onPage pageIndex: Int, in documentID: DocumentID) -> BookmarkItem? {
+        bookmarks(for: documentID).first { $0.pageIndex == pageIndex }
+    }
+
     public func nearbyBookmark(
         pageIndex: Int,
         point: CGPoint?,
         tolerance: CGFloat = 48,
         in documentID: DocumentID
     ) -> BookmarkItem? {
-        let list = bookmarks(for: documentID)
-        return list.first { item in
-            guard item.pageIndex == pageIndex else { return false }
-            if let point {
-                guard let existingY = item.pageY else { return false }
-                return abs(existingY - Double(point.y)) <= Double(tolerance)
-            } else {
-                return item.pageY == nil
-            }
-        }
+        bookmark(onPage: pageIndex, in: documentID)
     }
 
     @discardableResult
@@ -1464,7 +1557,7 @@ public final class AppStore: ObservableObject {
         in documentID: DocumentID,
         undoManager: UndoManager? = nil
     ) -> BookmarkItem {
-        if let existing = nearbyBookmark(pageIndex: pageIndex, point: point, tolerance: 48, in: documentID) {
+        if let existing = bookmark(onPage: pageIndex, in: documentID) {
             return existing
         }
         var list = bookmarksByDocument[documentID.normalizedPath] ?? []
@@ -1569,10 +1662,19 @@ public final class AppStore: ObservableObject {
         actionName: String,
         undoManager: UndoManager?
     ) {
-        let previousList = highlightsByDocument[documentID.normalizedPath] ?? []
+        let key = documentID.normalizedPath
+        let previousList = highlightsByDocument[key] ?? []
         guard newList != previousList else { return }
-        highlightsByDocument[documentID.normalizedPath] = newList
-        savePersistedState()
+        if newList.isEmpty {
+            highlightsByDocument.removeValue(forKey: key)
+        } else {
+            highlightsByDocument[key] = newList
+        }
+        saveHighlights(forDocumentKey: key)
+        if !newList.isEmpty && fileBookmarks[key] == nil {
+            rememberFileBookmark(for: documentID.url)
+            saveFileBookmarks()
+        }
         let targetUndo = undoManager ?? self.undoManager(for: documentID)
         if let targetUndo {
             targetUndo.registerUndo(withTarget: self) { store in
@@ -1777,7 +1879,7 @@ public final class AppStore: ObservableObject {
         recentDocumentIDs.insert(docID, at: 0)
         trimRecents()
         rememberFileBookmark(for: url)
-        savePersistedState()
+        saveLibraryState()
         rebuildFileWatchers()
         loadDocumentDetailsInBackground([(id: docID, needsPageCount: false)])
     }
@@ -1851,14 +1953,25 @@ public final class AppStore: ObservableObject {
            let decoded = try? decoder.decode([String: ReadingPosition].self, from: data) {
             readingPositions = decoded
         }
-        if let data = defaults.data(forKey: Keys.bookmarks),
-           let decoded = try? decoder.decode([String: [BookmarkItem]].self, from: data) {
-            bookmarksByDocument = decoded
+        (bookmarksByDocument, encodedBookmarksByDocument) = Self.loadAnnotationDictionary(
+            forKey: Keys.bookmarks,
+            defaults: defaults,
+            decoder: decoder
+        )
+        let bookmarkEncoder = JSONEncoder()
+        for (path, var list) in bookmarksByDocument {
+            if Self.deduplicateBookmarks(&list) {
+                bookmarksByDocument[path] = list
+                if let encoded = try? bookmarkEncoder.encode(list) {
+                    encodedBookmarksByDocument[path] = encoded
+                }
+            }
         }
-        if let data = defaults.data(forKey: Keys.highlights),
-           let decoded = try? decoder.decode([String: [HighlightItem]].self, from: data) {
-            highlightsByDocument = decoded
-        }
+        (highlightsByDocument, encodedHighlightsByDocument) = Self.loadAnnotationDictionary(
+            forKey: Keys.highlights,
+            defaults: defaults,
+            decoder: decoder
+        )
         if let data = defaults.data(forKey: Keys.closedTabs),
            let decoded = try? decoder.decode([ClosedTabRecord].self, from: data) {
             closedTabs = decoded.compactMap { record in
@@ -1910,7 +2023,39 @@ public final class AppStore: ObservableObject {
         saveReadingPositions()
     }
 
-    private func savePersistedState() {
+    private static func loadAnnotationDictionary<Item: Codable>(
+        forKey key: String,
+        defaults: UserDefaults,
+        decoder: JSONDecoder
+    ) -> (items: [String: [Item]], encoded: [String: Data]) {
+        if let dict = defaults.dictionary(forKey: key) as? [String: Data] {
+            var items: [String: [Item]] = [:]
+            var encoded: [String: Data] = [:]
+            for (path, data) in dict {
+                if let decoded = try? decoder.decode([Item].self, from: data), !decoded.isEmpty {
+                    items[path] = decoded
+                    encoded[path] = data
+                }
+            }
+            return (items, encoded)
+        }
+        if let data = defaults.data(forKey: key),
+           let decoded = try? decoder.decode([String: [Item]].self, from: data) {
+            let encoder = JSONEncoder()
+            var items: [String: [Item]] = [:]
+            var encoded: [String: Data] = [:]
+            for (path, list) in decoded where !list.isEmpty {
+                items[path] = list
+                if let itemData = try? encoder.encode(list) {
+                    encoded[path] = itemData
+                }
+            }
+            return (items, encoded)
+        }
+        return ([:], [:])
+    }
+
+    private func saveLibraryState() {
         let defaults = UserDefaults.standard
         let favPaths = favoriteDocumentIDs.map { $0.normalizedPath }
         defaults.set(favPaths, forKey: Keys.favorites)
@@ -1927,23 +2072,67 @@ public final class AppStore: ObservableObject {
             defaults.set(data, forKey: Keys.recents)
         }
 
-        if let bmData = try? JSONEncoder().encode(bookmarksByDocument) {
-            defaults.set(bmData, forKey: Keys.bookmarks)
-        }
-        if let hlData = try? JSONEncoder().encode(highlightsByDocument) {
-            defaults.set(hlData, forKey: Keys.highlights)
-        }
-
         // Only keep file bookmarks of documents that are still remembered somewhere
         var remembered = Set(favPaths)
         remembered.formUnion(recentDocumentIDs.map(\.normalizedPath))
         remembered.formUnion(closedTabs.map(\.documentID.normalizedPath))
         remembered.formUnion(defaults.stringArray(forKey: Keys.openTabs) ?? [])
+        for tab in allOpenDocumentTabs {
+            remembered.insert(tab.documentID.normalizedPath)
+            if let secURL = tab.secondaryDocumentURL {
+                remembered.insert(DocumentID(url: secURL).normalizedPath)
+            }
+        }
+        if let data = defaults.data(forKey: Keys.windowSessions),
+           let savedSession = try? JSONDecoder().decode(SavedAppSession.self, from: data) {
+            for win in savedSession.windows {
+                for savedTab in win.tabs {
+                    remembered.insert(savedTab.path)
+                    if let secPath = savedTab.splitState?.secondaryPath {
+                        remembered.insert(secPath)
+                    }
+                }
+            }
+        }
+        remembered.formUnion(bookmarksByDocument.keys)
         remembered.formUnion(highlightsByDocument.keys)
         fileBookmarks = fileBookmarks.filter { remembered.contains($0.key) }
+        saveFileBookmarks()
+    }
+
+    private func saveFileBookmarks() {
         if let data = try? JSONEncoder().encode(fileBookmarks) {
-            defaults.set(data, forKey: Keys.fileBookmarks)
+            UserDefaults.standard.set(data, forKey: Keys.fileBookmarks)
         }
+    }
+
+    private func saveBookmarks(forDocumentKey key: String) {
+        if let list = bookmarksByDocument[key], !list.isEmpty {
+            if let data = try? JSONEncoder().encode(list) {
+                encodedBookmarksByDocument[key] = data
+            }
+        } else {
+            encodedBookmarksByDocument.removeValue(forKey: key)
+        }
+        UserDefaults.standard.set(encodedBookmarksByDocument, forKey: Keys.bookmarks)
+    }
+
+    private func saveHighlights(forDocumentKey key: String) {
+        if let list = highlightsByDocument[key], !list.isEmpty {
+            if let data = try? JSONEncoder().encode(list) {
+                encodedHighlightsByDocument[key] = data
+            }
+        } else {
+            encodedHighlightsByDocument.removeValue(forKey: key)
+        }
+        UserDefaults.standard.set(encodedHighlightsByDocument, forKey: Keys.highlights)
+    }
+
+    private func savePersistedState() {
+        saveLibraryState()
+        let defaults = UserDefaults.standard
+        defaults.set(encodedBookmarksByDocument, forKey: Keys.bookmarks)
+        defaults.set(encodedHighlightsByDocument, forKey: Keys.highlights)
     }
 
     // MARK: - Session (Open Tabs + Reading Positions)
@@ -1951,7 +2140,7 @@ public final class AppStore: ObservableObject {
     /// Saves where each open document is being read and which tabs are open; called when the app quits.
     public func saveSession() {
         rememberReadingPositions(of: allOpenDocumentTabs)
-        saveOpenTabs()
+        saveOpenTabs(force: true)
     }
 
     private func observeReadingPosition(of tab: DocumentTabState) {
@@ -1974,6 +2163,18 @@ public final class AppStore: ObservableObject {
                 MainActor.assumeIsolated {
                     guard let self, let tab else { return }
                     self.rememberReadingPositions(of: [tab])
+                }
+            }
+            .store(in: &tab.cancellables)
+
+        tab.$splitMode
+            .combineLatest(tab.$isSplitSwapped, tab.$syncScrollAndZoom, tab.$secondaryPDFDocument)
+            .combineLatest(tab.$splitDividerFractions, tab.$secondaryPageIndex)
+            .dropFirst()
+            .debounce(for: .seconds(1), scheduler: RunLoop.main)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.saveOpenTabs()
                 }
             }
             .store(in: &tab.cancellables)
@@ -2013,28 +2214,188 @@ public final class AppStore: ObservableObject {
         }
     }
 
-    private func saveOpenTabs() {
-        guard !isRestoringSession else { return }
-        let paths = allOpenDocumentTabs.map(\.documentID.normalizedPath)
+    private func saveOpenTabs(force: Bool = false) {
+        guard !isRestoringSession && (force || !isTerminating) else { return }
         let defaults = UserDefaults.standard
-        defaults.set(paths, forKey: Keys.openTabs)
-        defaults.set(activeDocumentTab?.documentID.normalizedPath, forKey: Keys.selectedTab)
-        let groups = allWindowSessions.flatMap { session in
-            session.tabGroups.map { group in
-                SavedTabGroup(id: group.id, name: group.name,
+        let encoder = JSONEncoder()
+        var addedBookmark = false
+
+        var savedWindows: [SavedWindowSession] = []
+        var activeWindowIndex = 0
+        for session in allWindowSessions {
+            let savedTabs: [SavedWindowTab] = session.tabs.compactMap { tab in
+                guard case .document(let state) = tab else { return nil }
+                if let secURL = state.secondaryDocumentURL, secURL != state.documentID.url {
+                    let secKey = DocumentID(url: secURL).normalizedPath
+                    if fileBookmarks[secKey] == nil {
+                        rememberFileBookmark(for: secURL)
+                        addedBookmark = true
+                    }
+                }
+                return SavedWindowTab(
+                    path: state.documentID.normalizedPath,
+                    isClearMarginsEnabled: state.isClearMarginsEnabled,
+                    isLeftSidebarVisible: state.isLeftSidebarVisible,
+                    activeSidebarTab: state.activeSidebarTab,
+                    splitState: state.splitViewSnapshot
+                )
+            }
+            guard session.isPrimary || !savedTabs.isEmpty else { continue }
+            if session.id == activeWindowSessionID {
+                activeWindowIndex = savedWindows.count
+            }
+            let selectedPath = session.activeDocumentTab?.documentID.normalizedPath
+            let groups: [SavedTabGroup] = session.tabGroups.map { group in
+                SavedTabGroup(
+                    id: group.id,
+                    name: group.name,
                     paths: session.tabs.compactMap { tab in
                         guard case .document(let state) = tab, group.tabIDs.contains(tab.id) else { return nil }
                         return state.documentID.normalizedPath
-                    }, isCollapsed: group.isCollapsed, color: group.color)
+                    },
+                    isCollapsed: group.isCollapsed,
+                    color: group.color
+                )
             }
+            let frameRect = session.nsWindow?.frame ?? pendingRestoredWindowFrames[session.id]
+            savedWindows.append(
+                SavedWindowSession(
+                    isPrimary: session.isPrimary,
+                    hasHomeTab: session.tabs.contains(where: \.isHome),
+                    tabs: savedTabs,
+                    selectedTabPath: selectedPath,
+                    tabGroups: groups,
+                    frame: frameRect.map(SavedWindowFrame.init(rect:))
+                )
+            )
         }
-        if let data = try? JSONEncoder().encode(groups) { defaults.set(data, forKey: Keys.tabGroups) }
+        if addedBookmark {
+            saveFileBookmarks()
+        }
+
+        let appSession = SavedAppSession(windows: savedWindows, activeWindowIndex: activeWindowIndex)
+        if let sessionData = try? encoder.encode(appSession) {
+            defaults.set(sessionData, forKey: Keys.windowSessions)
+        }
+
+        // Maintain legacy keys for backwards compatibility with earlier releases.
+        let paths = allOpenDocumentTabs.map(\.documentID.normalizedPath)
+        defaults.set(paths, forKey: Keys.openTabs)
+        defaults.set(activeDocumentTab?.documentID.normalizedPath, forKey: Keys.selectedTab)
+        let allGroups = savedWindows.flatMap(\.tabGroups)
+        if let data = try? encoder.encode(allGroups) { defaults.set(data, forKey: Keys.tabGroups) }
     }
 
-    /// Reopens the last session's tabs, skipping files that are gone or need a password.
+    private func restoreTabGroups(_ groups: [SavedTabGroup], in targetSession: ReaderWindowSession) {
+        var restoredColors: [TabGroupColor] = []
+        targetSession.tabGroups = groups.compactMap { group in
+            let ids = Set(group.paths.compactMap { path -> UUID? in
+                let resolved = resolveFileURL(path: path).map { DocumentID(url: $0).normalizedPath } ?? path
+                return targetSession.tabs.compactMap { tab -> DocumentTabState? in
+                    guard case .document(let state) = tab else { return nil }
+                    return state
+                }.first { $0.documentID.normalizedPath == resolved }?.id
+            })
+            guard !ids.isEmpty else { return nil }
+            let color = group.color ?? .next(excluding: restoredColors)
+            restoredColors.append(color)
+            return ReaderTabGroup(id: group.id, name: group.name, tabIDs: ids, isCollapsed: group.isCollapsed, color: color)
+        }
+        targetSession.normalizeTabGroupOrder()
+    }
+
+    private func restoreSessionTabs(_ savedWindow: SavedWindowSession, into targetSession: ReaderWindowSession) {
+        var selectedID: UUID?
+        for savedTab in savedWindow.tabs {
+            guard let url = resolveFileURL(path: savedTab.path),
+                  let state = openDocument(at: url, recordInRecents: false, interactive: false, in: targetSession.id) else {
+                continue
+            }
+            state.isLeftSidebarVisible = savedTab.isLeftSidebarVisible
+            state.activeSidebarTab = savedTab.activeSidebarTab
+            state.isClearMarginsEnabled = savedTab.isClearMarginsEnabled
+            if let split = savedTab.splitState {
+                state.restoreSplitView(split, resolveURL: { [weak self] in self?.resolveFileURL(path: $0) })
+            }
+            if savedTab.isClearMarginsEnabled {
+                state.applyClearMarginsIfNeeded()
+            }
+            let resolvedPath = state.documentID.normalizedPath
+            if savedTab.path == savedWindow.selectedTabPath || resolvedPath == savedWindow.selectedTabPath {
+                selectedID = state.id
+            }
+        }
+        if let selectedID {
+            targetSession.selectedTabID = selectedID
+        } else if !savedWindow.hasHomeTab,
+                  let firstDocTab = targetSession.tabs.first(where: { !$0.isHome }) {
+            targetSession.selectedTabID = firstDocTab.id
+        } else {
+            selectHomeTab(in: targetSession.id)
+        }
+        restoreTabGroups(savedWindow.tabGroups, in: targetSession)
+    }
+
+    /// Reopens the last session's windows, tabs, and split-view comparisons, skipping files that are gone or need a password.
     private func restoreOpenTabs() {
         guard restoreTabsOnLaunch else { return }
         let defaults = UserDefaults.standard
+
+        if let data = defaults.data(forKey: Keys.windowSessions),
+           let savedSession = try? JSONDecoder().decode(SavedAppSession.self, from: data),
+           !savedSession.windows.isEmpty {
+            isRestoringSession = true
+            var restoredSessionsByOriginalIndex: [Int: ReaderWindowSession] = [:]
+
+            restoreSessionTabs(savedSession.windows[0], into: primarySession)
+            restoredSessionsByOriginalIndex[0] = primarySession
+
+            for (offset, savedWindow) in savedSession.windows.dropFirst().enumerated() {
+                let originalIndex = offset + 1
+                guard !savedWindow.tabs.isEmpty else { continue }
+                let homeID = UUID()
+                let detached = ReaderWindowSession(
+                    isPrimary: false,
+                    tabs: [.home(homeID)],
+                    selectedTabID: homeID
+                )
+                observeWindowSession(detached)
+                detachedSessions.append(detached)
+                restoreSessionTabs(savedWindow, into: detached)
+                if !savedWindow.hasHomeTab, detached.tabs.contains(where: { !$0.isHome }) {
+                    detached.tabs.removeAll { $0.id == homeID }
+                    if detached.selectedTabID == homeID,
+                       let firstDoc = detached.tabs.first(where: { !$0.isHome }) {
+                        detached.selectedTabID = firstDoc.id
+                    }
+                }
+                guard detached.tabs.contains(where: { !$0.isHome }) else {
+                    detachedSessions.removeAll { $0.id == detached.id }
+                    continue
+                }
+                if let frame = savedWindow.frame {
+                    pendingRestoredWindowFrames[detached.id] = frame.nsRect
+                }
+                restoredSessionsByOriginalIndex[originalIndex] = detached
+            }
+
+            if savedSession.windows.allSatisfy(\.tabGroups.isEmpty),
+               let legacyData = defaults.data(forKey: Keys.tabGroups),
+               let legacyGroups = try? JSONDecoder().decode([SavedTabGroup].self, from: legacyData),
+               !legacyGroups.isEmpty {
+                restoreTabGroups(legacyGroups, in: primarySession)
+            }
+            if let targetActive = restoredSessionsByOriginalIndex[savedSession.activeWindowIndex] {
+                activeWindowSessionID = targetActive.id
+            } else {
+                activeWindowSessionID = primarySession.id
+            }
+            isRestoringSession = false
+            saveOpenTabs()
+            return
+        }
+
+        // Fallback for pre-0.10.1 sessions stored only in flat Keys.openTabs / Keys.tabGroups.
         guard let paths = defaults.stringArray(forKey: Keys.openTabs), !paths.isEmpty else { return }
         let selectedPath = defaults.string(forKey: Keys.selectedTab)
 
@@ -2056,21 +2417,32 @@ public final class AppStore: ObservableObject {
         }
         if let data = defaults.data(forKey: Keys.tabGroups),
            let groups = try? JSONDecoder().decode([SavedTabGroup].self, from: data) {
-            var restoredColors: [TabGroupColor] = []
-            primarySession.tabGroups = groups.compactMap { group in
-                let ids = Set(group.paths.compactMap { path -> UUID? in
-                    let resolved = resolveFileURL(path: path).map { DocumentID(url: $0).normalizedPath } ?? path
-                    return allOpenDocumentTabs.first { $0.documentID.normalizedPath == resolved }?.id
-                })
-                guard !ids.isEmpty else { return nil }
-                let color = group.color ?? .next(excluding: restoredColors)
-                restoredColors.append(color)
-                return ReaderTabGroup(id: group.id, name: group.name, tabIDs: ids, isCollapsed: group.isCollapsed, color: color)
-            }
+            restoreTabGroups(groups, in: primarySession)
+        } else {
+            primarySession.normalizeTabGroupOrder()
         }
-        primarySession.normalizeTabGroupOrder()
         isRestoringSession = false
         saveOpenTabs()
+    }
+
+    /// Presents detached windows restored during launch once the main application window appears.
+    public func presentRestoredDetachedWindowsIfNeeded() {
+        guard !didPresentRestoredDetachedWindows else { return }
+        didPresentRestoredDetachedWindows = true
+        for session in detachedSessions where detachedWindowControllers[session.id] == nil {
+            let controller = DetachedReaderWindowController(
+                store: self,
+                session: session,
+                sourceWindow: primarySession.nsWindow,
+                screenDropPoint: nil,
+                restoredFrame: pendingRestoredWindowFrames.removeValue(forKey: session.id)
+            )
+            detachedWindowControllers[session.id] = controller
+            controller.showWindow()
+        }
+        if let activeWin = activeSession.nsWindow {
+            activeWin.makeKeyAndOrderFront(nil)
+        }
     }
 
     // MARK: - Moved / Renamed / Deleted Files
@@ -2167,8 +2539,14 @@ public final class AppStore: ObservableObject {
         if let bookmarks = bookmarksByDocument.removeValue(forKey: oldKey) {
             bookmarksByDocument[newKey] = bookmarks
         }
+        if let encodedBookmarks = encodedBookmarksByDocument.removeValue(forKey: oldKey) {
+            encodedBookmarksByDocument[newKey] = encodedBookmarks
+        }
         if let highlights = highlightsByDocument.removeValue(forKey: oldKey) {
             highlightsByDocument[newKey] = highlights
+        }
+        if let encodedHighlights = encodedHighlightsByDocument.removeValue(forKey: oldKey) {
+            encodedHighlightsByDocument[newKey] = encodedHighlights
         }
         if let position = readingPositions.removeValue(forKey: oldKey) {
             readingPositions[newKey] = position

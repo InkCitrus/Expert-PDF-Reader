@@ -374,6 +374,7 @@ public struct PDFReaderCanvasView: NSViewRepresentable {
         if coordinator.lastPageJumpToken != pageJumpToken {
             let token = pageJumpToken
             coordinator.lastPageJumpToken = token
+            coordinator.lastAppliedPageIndex = currentPageIndex
             if let targetPage = pdfDocument.page(at: currentPageIndex) {
                 if let scrollSpot = pageJumpScrollSpot {
                     if pdfView.currentPage !== targetPage {
@@ -402,7 +403,10 @@ public struct PDFReaderCanvasView: NSViewRepresentable {
                     }
                 }
             }
-        } else if let current = pdfView.currentPage, Coordinator.isLive(pdfView) {
+        } else if coordinator.lastAppliedPageIndex != currentPageIndex,
+                  let current = pdfView.currentPage,
+                  Coordinator.isLive(pdfView) {
+            coordinator.lastAppliedPageIndex = currentPageIndex
             let actualIdx = pdfDocument.index(for: current)
             if actualIdx != currentPageIndex && actualIdx >= 0 && actualIdx < pdfDocument.pageCount {
                 if let targetPage = pdfDocument.page(at: currentPageIndex) {
@@ -464,10 +468,11 @@ public struct PDFReaderCanvasView: NSViewRepresentable {
 
         // 5. Search Highlighted Selections
         if searchMatches.isEmpty {
+            coordinator.lastHighlightedMatchID = nil
             if pdfView.highlightedSelections != nil {
                 pdfView.highlightedSelections = nil
             }
-            themedView?.searchHighlightOverlay.update(matches: [], selectedIndex: 0,
+            themedView?.searchHighlightOverlay.update(matches: [], selectedIndex: -1,
                                                        isNight: pdfTheme == .night)
         } else {
             let isNight = (pdfTheme == .night)
@@ -508,6 +513,8 @@ public struct PDFReaderCanvasView: NSViewRepresentable {
                         }
                     }
                 }
+            } else {
+                coordinator.lastHighlightedMatchID = nil
             }
         }
     }
@@ -517,6 +524,7 @@ public struct PDFReaderCanvasView: NSViewRepresentable {
     public final class Coordinator: NSObject {
         var parent: PDFReaderCanvasView
         var lastPageJumpToken: Int
+        var lastAppliedPageIndex: Int
         var lastBookmarkPulseToken: Int
         var lastHighlightRequestToken: Int
         var lastZoomCommandToken: Int
@@ -537,6 +545,7 @@ public struct PDFReaderCanvasView: NSViewRepresentable {
         init(parent: PDFReaderCanvasView) {
             self.parent = parent
             self.lastPageJumpToken = parent.pageJumpToken
+            self.lastAppliedPageIndex = parent.currentPageIndex
             self.lastBookmarkPulseToken = parent.bookmarkPulseToken
             self.lastHighlightRequestToken = parent.highlightRequestToken
             self.lastZoomCommandToken = parent.zoomCommandToken
@@ -601,18 +610,21 @@ public struct PDFReaderCanvasView: NSViewRepresentable {
         func setupNotifications(for pdfView: PDFView) {
             let nc = NotificationCenter.default
 
-            let pageObs = nc.addObserver(forName: .PDFViewPageChanged, object: pdfView, queue: .main) { [weak self, weak pdfView] _ in
-                guard let self = self, let pdfView = pdfView, Self.isLive(pdfView),
-                      let doc = pdfView.document,
-                      let page = pdfView.currentPage else { return }
-                let idx = doc.index(for: page)
-                if idx != self.parent.currentPageIndex {
-                    self.parent.currentPageIndex = idx
+            let pageObs = nc.addObserver(forName: .PDFViewPageChanged, object: pdfView, queue: nil) { [weak self, weak pdfView] _ in
+                MainActor.assumeIsolated {
+                    guard let self = self, let pdfView = pdfView, Self.isLive(pdfView),
+                          let doc = pdfView.document,
+                          let page = pdfView.currentPage else { return }
+                    let idx = doc.index(for: page)
+                    self.lastAppliedPageIndex = idx
+                    if idx != self.parent.currentPageIndex {
+                        self.parent.currentPageIndex = idx
+                    }
+                    let themed = pdfView as? ThemedPDFView
+                    themed?.floatingSelectionBar.dismiss()
+                    themed?.applyThemeLayers()
+                    self.prefetchAdjacentPages(in: pdfView)
                 }
-                let themed = pdfView as? ThemedPDFView
-                themed?.floatingSelectionBar.dismiss()
-                themed?.applyThemeLayers()
-                self.prefetchAdjacentPages(in: pdfView)
             }
 
             let scaleObs = nc.addObserver(forName: .PDFViewScaleChanged, object: pdfView, queue: .main) { [weak self, weak pdfView] _ in
@@ -831,6 +843,7 @@ public struct PDFReaderCanvasView: NSViewRepresentable {
 final class PDFHighlightOverlay: NSView {
     weak var pdfView: PDFView?
     private(set) var highlights: [HighlightItem] = []
+    private var highlightsByPage: [Int: [HighlightItem]] = [:]
     private var theme: PDFViewTheme = .day
     nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
 
@@ -857,25 +870,34 @@ final class PDFHighlightOverlay: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override var isOpaque: Bool { false }
 
+    func highlights(onPage pageIndex: Int) -> [HighlightItem] {
+        highlightsByPage[pageIndex] ?? []
+    }
+
     func update(highlights: [HighlightItem], theme: PDFViewTheme) {
-        guard self.highlights != highlights || self.theme != theme else { return }
-        self.highlights = highlights
+        let highlightsChanged = self.highlights != highlights
+        guard highlightsChanged || self.theme != theme else { return }
+        if highlightsChanged {
+            self.highlights = highlights
+            self.highlightsByPage = Dictionary(grouping: highlights, by: \.pageIndex)
+        }
         self.theme = theme
         needsDisplay = true
     }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        guard !highlights.isEmpty, let pdfView, let doc = pdfView.document else { return }
-        let visiblePages = Set(pdfView.visiblePages.map(ObjectIdentifier.init))
-        for item in highlights {
-            guard let page = doc.page(at: item.pageIndex),
-                  visiblePages.contains(ObjectIdentifier(page)) else { continue }
-            item.color.canvasFillNSColor(for: theme).setFill()
-            for storedRect in item.rects {
-                let rect = pdfView.convert(storedRect.cgRect, from: page).insetBy(dx: -1.5, dy: -0.8)
-                guard rect.intersects(dirtyRect), rect.width > 0.5, rect.height > 0.5 else { continue }
-                NSBezierPath(roundedRect: rect, xRadius: 2.5, yRadius: 2.5).fill()
+        guard !highlightsByPage.isEmpty, let pdfView, let doc = pdfView.document else { return }
+        for page in pdfView.visiblePages {
+            let pageIndex = doc.index(for: page)
+            guard let pageHighlights = highlightsByPage[pageIndex], !pageHighlights.isEmpty else { continue }
+            for item in pageHighlights {
+                item.color.canvasFillNSColor(for: theme).setFill()
+                for storedRect in item.rects {
+                    let rect = pdfView.convert(storedRect.cgRect, from: page).insetBy(dx: -1.5, dy: -0.8)
+                    guard rect.intersects(dirtyRect), rect.width > 0.5, rect.height > 0.5 else { continue }
+                    NSBezierPath(roundedRect: rect, xRadius: 2.5, yRadius: 2.5).fill()
+                }
             }
         }
     }
@@ -921,11 +943,15 @@ final class SelectionFloatingBar: NSView {
         stackView.edgeInsets = NSEdgeInsets(top: 4, left: 8, bottom: 4, right: 8)
         stackView.translatesAutoresizingMaskIntoConstraints = false
         effectView.addSubview(stackView)
+        let trailing = stackView.trailingAnchor.constraint(equalTo: effectView.trailingAnchor)
+        trailing.priority = .defaultHigh
+        let bottom = stackView.bottomAnchor.constraint(equalTo: effectView.bottomAnchor)
+        bottom.priority = .defaultHigh
         NSLayoutConstraint.activate([
             stackView.leadingAnchor.constraint(equalTo: effectView.leadingAnchor),
-            stackView.trailingAnchor.constraint(equalTo: effectView.trailingAnchor),
+            trailing,
             stackView.topAnchor.constraint(equalTo: effectView.topAnchor),
-            stackView.bottomAnchor.constraint(equalTo: effectView.bottomAnchor),
+            bottom,
         ])
     }
 
@@ -948,6 +974,26 @@ final class SelectionFloatingBar: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard !isHidden, frame.contains(point) else { return nil }
         return super.hitTest(point)
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .toolbar }
+    override func accessibilityLabel() -> String? { L10n.tr("高亮工具栏", "Highlight Toolbar") }
+    override func accessibilityChildren() -> [Any]? {
+        stackView.arrangedSubviews.compactMap { $0 as? NSButton }
+    }
+    override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+        guard !isHidden, let window else { return super.accessibilityHitTest(point) }
+        let windowPoint = window.convertPoint(fromScreen: point)
+        let local = convert(windowPoint, from: nil)
+        guard bounds.contains(local) else { return nil }
+        for case let button as NSButton in stackView.arrangedSubviews where !button.isHidden {
+            let buttonLocal = button.convert(windowPoint, from: nil)
+            if button.bounds.contains(buttonLocal) {
+                return button.accessibilityHitTest(point) ?? button
+            }
+        }
+        return self
     }
 
     func dismiss() {
@@ -986,6 +1032,7 @@ final class SelectionFloatingBar: NSView {
         frame = NSRect(origin: NSPoint(x: x, y: y), size: size)
         effectView.frame = NSRect(origin: .zero, size: size)
         isHidden = false
+        layoutSubtreeIfNeeded()
     }
 
     private func rebuildButtons(for mode: Mode, isDarkUI: Bool) {
@@ -1008,6 +1055,7 @@ final class SelectionFloatingBar: NSView {
             button.isBordered = false
             button.tag = HighlightColor.allCases.firstIndex(of: color) ?? 0
             button.toolTip = color.title
+            button.setAccessibilityLabel(color.title)
             button.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
                 button.widthAnchor.constraint(equalToConstant: 22),
@@ -1036,6 +1084,7 @@ final class SelectionFloatingBar: NSView {
         copyBtn.isBordered = false
         copyBtn.contentTintColor = isDarkUI ? .labelColor : .secondaryLabelColor
         copyBtn.toolTip = L10n.tr("复制", "Copy")
+        copyBtn.setAccessibilityLabel(L10n.tr("复制", "Copy"))
         copyBtn.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             copyBtn.widthAnchor.constraint(equalToConstant: 22),
@@ -1052,6 +1101,7 @@ final class SelectionFloatingBar: NSView {
             deleteBtn.isBordered = false
             deleteBtn.contentTintColor = .systemRed
             deleteBtn.toolTip = L10n.tr("移除高亮", "Remove Highlight")
+            deleteBtn.setAccessibilityLabel(L10n.tr("移除高亮", "Remove Highlight"))
             deleteBtn.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
                 deleteBtn.widthAnchor.constraint(equalToConstant: 22),
@@ -1226,7 +1276,16 @@ final class ThemedPDFView: PDFView {
     }
 
     override func accessibilityHitTest(_ point: NSPoint) -> Any? {
-        preciseAccessibilityHit(at: point) ?? super.accessibilityHitTest(point)
+        if floatingSelectionBar.superview != nil,
+           !floatingSelectionBar.isHidden,
+           let window {
+            let windowPoint = window.convertPoint(fromScreen: point)
+            let local = floatingSelectionBar.convert(windowPoint, from: nil)
+            if floatingSelectionBar.bounds.contains(local) {
+                return floatingSelectionBar.accessibilityHitTest(point)
+            }
+        }
+        return preciseAccessibilityHit(at: point) ?? super.accessibilityHitTest(point)
     }
 
     func preciseAccessibilityHit(at point: NSPoint) -> Any? { contentAccessibility.hitTest(point) }
@@ -1496,8 +1555,8 @@ final class ThemedPDFView: PDFView {
               let page = page(for: viewPoint, nearest: false) else { return nil }
         let pageIdx = doc.index(for: page)
         let pagePoint = convert(viewPoint, to: page)
-        return pdfHighlightOverlay.highlights.first { item in
-            item.pageIndex == pageIdx && item.rects.contains { $0.cgRect.insetBy(dx: -3, dy: -3).contains(pagePoint) }
+        return pdfHighlightOverlay.highlights(onPage: pageIdx).first { item in
+            item.rects.contains { $0.cgRect.insetBy(dx: -3, dy: -3).contains(pagePoint) }
         }
     }
 

@@ -780,6 +780,41 @@ struct DocumentTabItemView: View {
         AppPalette.documentTabHighlight(isSelected: isSelected, isSidebar: isSidebar, isDark: isDark)
     }
 
+    private func tabLabel(folder: String?) -> some View {
+        HStack(spacing: 5) {
+            if !isSidebar && state.splitMode != .disabled {
+                Image(systemName: state.splitMode.iconName)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundColor(AppPalette.labelTertiary(isDark))
+            }
+            Text(state.title)
+                .font(.system(size: 12, weight: isSelected ? .medium : .regular))
+                .foregroundColor(labelColor)
+                .lineLimit(isSidebar ? 2 : 1)
+                .truncationMode(.middle)
+
+            if isSidebar && state.splitMode != .disabled {
+                Image(systemName: state.splitMode.iconName)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundColor(isSelected ? accent : AppPalette.labelTertiary(isDark))
+            }
+
+            if let folder {
+                Text(folder)
+                    .font(.system(size: 10.5, weight: .regular))
+                    .foregroundColor(AppPalette.labelTertiary(isDark))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(AppPalette.segmentedTrack(isDark).opacity(isSelected ? 0.9 : 0.6))
+                    )
+            }
+        }
+    }
+
     var body: some View {
         HStack(spacing: isSidebar ? 4 : 5) {
             if isSidebar {
@@ -791,38 +826,11 @@ struct DocumentTabItemView: View {
                     .accessibilityHidden(true)
             }
             if !isCollapsed {
-                HStack(spacing: 5) {
-                    if !isSidebar && state.splitMode != .disabled {
-                        Image(systemName: state.splitMode.iconName)
-                            .font(.system(size: 9.5, weight: .medium))
-                            .foregroundColor(AppPalette.labelTertiary(isDark))
-                    }
-                    Text(state.title)
-                        .font(.system(size: 12, weight: isSelected ? .medium : .regular))
-                        .foregroundColor(labelColor)
-                        .lineLimit(isSidebar ? 2 : 1)
-                        .truncationMode(.middle)
-
-                    if isSidebar && state.splitMode != .disabled {
-                        Image(systemName: state.splitMode.iconName)
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundColor(isSelected ? accent : AppPalette.labelTertiary(isDark))
-                    }
-
+                ViewThatFits(in: .horizontal) {
                     if let disambiguatedFolder {
-                        Text(disambiguatedFolder)
-                            .font(.system(size: 10.5, weight: .regular))
-                            .foregroundColor(AppPalette.labelTertiary(isDark))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill(AppPalette.segmentedTrack(isDark).opacity(isSelected ? 0.9 : 0.6))
-                            )
-                            .layoutPriority(-1)
+                        tabLabel(folder: disambiguatedFolder)
                     }
+                    tabLabel(folder: nil)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityHidden(true)

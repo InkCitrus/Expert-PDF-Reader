@@ -497,7 +497,8 @@ struct PageThumbnailCell: View {
                     .frame(maxWidth: maxSize.width, maxHeight: maxSize.height)
                     .animation(AppAnimation.micro, value: thumbnail != nil)
                     .task(id: request) {
-                        if let image = await PDFThumbnailCache.shared.thumbnail(for: request), !Task.isCancelled {
+                        if let image = await PDFThumbnailCache.shared.thumbnail(for: request, fallbackPage: page),
+                           !Task.isCancelled {
                             thumbnail = image
                         }
                     }

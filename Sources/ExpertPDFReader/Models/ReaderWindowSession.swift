@@ -336,13 +336,13 @@ public final class PDFThumbnailCache: ObservableObject {
 
     /// Renders off the main thread, one page at a time, from a private copy of the document: the pages of a large
     /// scanned guidebook each take a moment to decode, which stalled the thumbnail panel and the page overview.
-    /// Requests whose thumbnail scrolled away before its turn are skipped.
-    public func thumbnail(for request: ThumbnailRequest) async -> NSImage? {
+    /// Fall back to the live page on the main actor when the original file can't be reopened.
+    public func thumbnail(for request: ThumbnailRequest, fallbackPage: PDFPage? = nil) async -> NSImage? {
         if let cached = cachedThumbnail(for: request) {
             return cached
         }
         let cancellation = RenderCancellation()
-        let image: NSImage? = await withTaskCancellationHandler {
+        let rendered: NSImage? = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 Self.renderQueue.async {
                     guard !cancellation.isCancelled else {
@@ -355,9 +355,15 @@ public final class PDFThumbnailCache: ObservableObject {
         } onCancel: {
             cancellation.isCancelled = true
         }
-        if let image {
-            cache.setObject(image, forKey: request.key as NSString, cost: Self.byteCost(of: image))
+        let image: NSImage
+        if let rendered {
+            image = rendered
+        } else {
+            guard !Task.isCancelled, let fallbackPage, fallbackPage.rotation == request.rotation else { return nil }
+            let thumbnail = fallbackPage.thumbnail(of: request.size, for: .cropBox)
+            image = Self.themedImage(thumbnail, theme: request.theme)
         }
+        cache.setObject(image, forKey: request.key as NSString, cost: Self.byteCost(of: image))
         return image
     }
 

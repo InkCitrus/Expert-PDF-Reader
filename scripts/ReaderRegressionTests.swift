@@ -53,6 +53,23 @@ struct ReaderRegressionTests {
 
         let alpha = try fixture("Alpha"), beta = try fixture("Beta"), gamma = try fixture("Gamma")
         do {
+            let url = try fixture("OpenThumbnailSource")
+            let document = PDFDocument(url: url)!
+            let page = document.page(at: 0)!
+            let source = ReaderThumbnailSource(documentID: DocumentID(url: url), document: document,
+                                               password: nil, pageIndex: 0)
+            try FileManager.default.moveItem(at: url, to: root.appendingPathComponent("MovedThumbnailSource.pdf"))
+            let request = PDFThumbnailCache.ThumbnailRequest(
+                source: source, pageIndex: 0, rotation: page.rotation, theme: .night,
+                size: CGSize(width: 296, height: 384)
+            )
+            let thumbnail = await PDFThumbnailCache.shared.thumbnail(for: request, fallbackPage: page)
+            check(!FileManager.default.fileExists(atPath: url.path) && thumbnail?.isValid == true,
+                  "an already open page gets a thumbnail after the original file moves")
+            check(thumbnail != nil && thumbnail === PDFThumbnailCache.shared.cachedThumbnail(for: request),
+                  "the fallback thumbnail is reusable from the cache")
+        }
+        do {
             // A tall delimiter alongside ordinary text reproduces oversized PDFKit line metrics.
             let url = root.appendingPathComponent("MixedFontMetrics.pdf")
             var box = CGRect(x: 0, y: 0, width: 600, height: 800)

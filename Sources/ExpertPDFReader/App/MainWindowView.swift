@@ -258,6 +258,11 @@ public struct MainWindowView: View {
             // Keep heavyweight PDFViews from overlapping during rapid tab switching.
             .transaction { $0.animation = nil }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(
+                session.activeDocumentTab != nil
+                    ? store.resolvedPDFTheme(isDark: isDark).documentBackgroundColor(isDarkUI: isDark)
+                    : AppPalette.homeContentBackground(isDark)
+            )
             .clipped()
         }
         .overlay(alignment: .leading) {

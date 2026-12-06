@@ -127,6 +127,7 @@ public struct PDFReaderView: View {
     private var primaryCanvasPane: some View {
         PDFReaderCanvasView(
             pdfDocument: tab.pdfDocument,
+            cacheKey: tab.id,
             currentPageIndex: $tab.currentPageIndex,
             zoomScale: $tab.zoomScale,
             layoutMode: tab.layoutMode,

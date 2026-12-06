@@ -3837,6 +3837,27 @@ struct ReaderRegressionTests {
                       "PanelWidthReveal animates panel width cleanly")
                 win.orderOut(nil)
             }
+
+            // LivePDFViewCache reuses detached views for the same tab & document, respects active superview guard, and evicts cleanly
+            do {
+                let cacheURL = try fixture("LiveViewCache")
+                let cacheDoc = PDFDocument(url: cacheURL)!
+                let tabID = UUID()
+                let view = ThemedPDFView()
+                view.document = cacheDoc
+                LivePDFViewCache.shared.store(view, for: tabID)
+                check(LivePDFViewCache.shared.reuseIfAvailable(for: tabID, document: cacheDoc) === view,
+                      "LivePDFViewCache returns cached detached ThemedPDFView for same tab and document")
+                let hostWin = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+                hostWin.contentView?.addSubview(view)
+                check(LivePDFViewCache.shared.reuseIfAvailable(for: tabID, document: cacheDoc) == nil,
+                      "LivePDFViewCache does not double-mount a ThemedPDFView that still has a superview")
+                view.removeFromSuperview()
+                hostWin.orderOut(nil)
+                LivePDFViewCache.shared.evict(tabID: tabID)
+                check(LivePDFViewCache.shared.reuseIfAvailable(for: tabID, document: cacheDoc) == nil,
+                      "LivePDFViewCache evicts closed tab views cleanly")
+            }
         }
         if !failures.isEmpty {
             print("\(failures.count) regression checks failed")

@@ -199,11 +199,13 @@ final class ComparisonDropView: NSView {
 struct TabStripAnchor: NSViewRepresentable {
     let session: ReaderWindowSession
     let axis: Axis
+    var isActive: Bool = true
 
     func makeNSView(context: Context) -> NSView {
         let view = TabStripAnchorView()
         view.session = session
         view.axis = axis
+        view.isActive = isActive
         return view
     }
 
@@ -211,7 +213,8 @@ struct TabStripAnchor: NSViewRepresentable {
         guard let anchor = view as? TabStripAnchorView else { return }
         anchor.session = session
         anchor.axis = axis
-        if anchor.window != nil && session.tabStripView !== anchor {
+        anchor.isActive = isActive
+        if isActive, anchor.window != nil, session.tabStripView !== anchor {
             session.tabStripView = anchor
         }
     }
@@ -220,12 +223,15 @@ struct TabStripAnchor: NSViewRepresentable {
 private final class TabStripAnchorView: NSView {
     weak var session: ReaderWindowSession?
     var axis: Axis = .horizontal
+    var isActive: Bool = true
     var insertionPosition: CGFloat? { didSet { needsDisplay = true } }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil {
-            session?.tabStripView = self
+            if isActive {
+                session?.tabStripView = self
+            }
         } else if session?.tabStripView === self {
             session?.tabStripView = nil
         }

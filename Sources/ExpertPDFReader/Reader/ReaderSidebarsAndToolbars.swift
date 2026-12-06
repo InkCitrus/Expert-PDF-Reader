@@ -188,6 +188,7 @@ public struct ReaderLeftSidebarView: View {
                 switch tab.activeSidebarTab {
                 case .thumbnails:
                     PDFPageThumbnailsPanel(store: store, tab: tab, panelWidth: panelWidth, isDark: isDark)
+                        .transition(.opacity)
                 case .outline:
                     PDFOutlinePanel(
                         store: store,
@@ -196,16 +197,12 @@ public struct ReaderLeftSidebarView: View {
                         filterText: $outlineFilterText,
                         hasOutlineNodes: $hasOutlineNodes
                     )
+                    .transition(.opacity)
                 case .bookmarks:
                     PDFBookmarksPanel(store: store, tab: tab, filterText: $bookmarkFilterText, isDark: isDark)
+                        .transition(.opacity)
                 }
             }
-            .id(tab.activeSidebarTab)
-            .transition(
-                AppAnimation.reduceMotion
-                    ? .opacity
-                    : .opacity.combined(with: .offset(y: 4))
-            )
             .animation(AppAnimation.sidebarSwitch, value: tab.activeSidebarTab)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
@@ -276,7 +273,7 @@ struct PanelSegmentedControl<Item: Identifiable & Hashable, SegmentLabel: View>:
             ForEach(items) { item in
                 let isSelected = (item == selection)
                 Button {
-                    withAnimation(AppAnimation.snappy) {
+                    withAnimation(AppAnimation.sidebarSwitch) {
                         selection = item
                     }
                 } label: {

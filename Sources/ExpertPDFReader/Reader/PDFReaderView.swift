@@ -34,12 +34,15 @@ public struct PDFReaderView: View {
                 }
                 .clipped()
 
-            if tab.isSearchVisible {
-                SearchResultsPanel(tab: tab, isDark: isDark)
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            PanelWidthReveal(width: tab.isSearchVisible ? SearchResultsPanel.width : 0) { currentWidth in
+                if currentWidth > 0.5 {
+                    SearchResultsPanel(tab: tab, isDark: isDark)
+                        .frame(width: currentWidth, alignment: .leading)
+                        .clipped()
+                }
             }
+            .animation(AppAnimation.reduceMotion ? nil : AppAnimation.sidebarToggle, value: tab.isSearchVisible)
         }
-        .animation(AppAnimation.panel, value: tab.isSearchVisible)
         .animation(AppAnimation.panel, value: tab.isPageOverviewVisible)
         .animation(AppAnimation.panel, value: tab.splitMode)
         .background(store.resolvedPDFTheme(isDark: isDark).documentBackgroundColor(isDarkUI: isDark))

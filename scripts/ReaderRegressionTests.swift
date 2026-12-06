@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import Foundation
 import PDFKit
+import SwiftUI
 import UniformTypeIdentifiers
 
 @main
@@ -3813,6 +3814,28 @@ struct ReaderRegressionTests {
                 let reenteredCh2 = PDFOutlinePanel.reconciledScrollExpansion(state: leftCh2, targetAncestors: [ch2.id])
                 check(reenteredCh2.expandedIDs == [ch1.id, ch2.id] && reenteredCh2.autoExpandedIDs == [ch2.id],
                       "re-entering a previously collapsed chapter auto-expands it again")
+            }
+
+            // TabStripAnchor inactive outgoing strip must not steal session.tabStripView during layout toggle
+            do {
+                let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+                let session = ReaderWindowSession(isPrimary: true, tabs: [.home(UUID())], selectedTabID: UUID())
+                let activeHost = NSHostingView(rootView: TabStripAnchor(session: session, axis: .horizontal, isActive: true).frame(width: 400, height: 40))
+                let outgoingHost = NSHostingView(rootView: TabStripAnchor(session: session, axis: .vertical, isActive: false).frame(width: 48, height: 300))
+                win.contentView?.addSubview(activeHost)
+                win.contentView?.addSubview(outgoingHost)
+                win.layoutIfNeeded()
+                let claimed = session.tabStripView
+                check(claimed != nil && claimed!.isDescendant(of: activeHost),
+                      "TabStripAnchor active strip retains session.tabStripView while inactive outgoing strip finishes animating")
+                outgoingHost.removeFromSuperview()
+                check(session.tabStripView === claimed,
+                      "unmounting inactive outgoing TabStripAnchor leaves active session.tabStripView intact")
+                var reveal = PanelWidthReveal(width: 0) { _ in EmptyView() }
+                reveal.animatableData = 240
+                check(reveal.width == 240 && reveal.animatableData == 240,
+                      "PanelWidthReveal animates panel width cleanly")
+                win.orderOut(nil)
             }
         }
         if !failures.isEmpty {

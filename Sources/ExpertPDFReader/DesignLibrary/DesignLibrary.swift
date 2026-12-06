@@ -573,9 +573,14 @@ public enum AppAnimation {
         reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.24, dampingFraction: 0.84)
     }
 
-    /// Tab insertion, removal, selection & drag-to-reorder
+    /// Tab insertion, removal & drag-to-reorder
     public static var tab: Animation {
         reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.26, dampingFraction: 0.86)
+    }
+
+    /// Crisp, bounce-free tab selection highlight transition synchronized with separators and close buttons.
+    public static var tabSelection: Animation {
+        reduceMotion ? .linear(duration: 0.08) : .easeOut(duration: 0.14)
     }
 
     /// Horizontal tab strip & tab group collapse/expand without spring overshoot.
@@ -592,6 +597,11 @@ public enum AppAnimation {
 
     /// Reveal fixed-width contents without spring overshoot or text reflow.
     public static var sidebarReveal: Animation { .easeInOut(duration: sidebarRevealDuration) }
+
+    /// Critically-damped, zero-overshoot drawer motion for toggling left/right sidebars and tab layout.
+    public static var sidebarToggle: Animation {
+        reduceMotion ? .linear(duration: 0.01) : .spring(duration: 0.24, bounce: 0)
+    }
 
     /// Dynamic height & accessory expansion transitions in native sheets.
     public static var sheetMorphDuration: Double { reduceMotion ? 0 : 0.20 }
@@ -616,6 +626,27 @@ public struct TactilePressButtonStyle: ButtonStyle {
             .scaleEffect(configuration.isPressed && !AppAnimation.reduceMotion ? 0.96 : 1.0)
             .opacity(configuration.isPressed ? 0.88 : 1.0)
             .animation(AppAnimation.micro, value: configuration.isPressed)
+    }
+}
+
+/// Animates a panel's container width smoothly while keeping its inner content at fixed layout width,
+/// preventing text reflow, blank layout gaps, and detached dividers when toggling sidebars.
+public struct PanelWidthReveal<Content: View>: View, Animatable {
+    public var width: CGFloat
+    @ViewBuilder public let content: (CGFloat) -> Content
+
+    public init(width: CGFloat, @ViewBuilder content: @escaping (CGFloat) -> Content) {
+        self.width = width
+        self.content = content
+    }
+
+    public var animatableData: CGFloat {
+        get { width }
+        set { width = newValue }
+    }
+
+    public var body: some View {
+        content(width).transaction { $0.animation = nil }
     }
 }
 

@@ -18,6 +18,7 @@ public struct MainWindowView: View {
     @State private var isSidebarResizing = false
     @State private var isSidebarMenuTracking = false
     @State private var isDropTargeted = false
+    @State private var navAnimatedTabID: UUID?
     private var isDark: Bool { colorScheme == .dark }
     private var accent: Color { store.accentColor.color(isDark: isDark) }
 
@@ -84,8 +85,22 @@ public struct MainWindowView: View {
             session.sidebarTabHoverView?.isMenuTracking = false
             session.sidebarTabHoverView?.reconcileHover()
         }
-        .onChange(of: store.tabsInSidebar) { _, _ in
+        .onAppear {
+            navAnimatedTabID = session.selectedTabID
+        }
+        .onChange(of: session.selectedTabID) { _, newID in
+            navAnimatedTabID = newID
+        }
+        .onChange(of: store.tabsInSidebar) { _, inSidebar in
             session.tabGroupNameEdit = nil
+            if !inSidebar {
+                isSidebarHovered = false
+                isSidebarDragging = false
+                isSidebarMenuTracking = false
+                session.sidebarTabHoverView?.isMenuTracking = false
+                sidebarPopupResizeWidth = nil
+                isSidebarResizing = false
+            }
         }
         .toolbar {
             // Keep the compact native toolbar alive: SwiftUI removes an empty one and shrinks tabs to 32pt.
@@ -136,29 +151,33 @@ public struct MainWindowView: View {
                     .overlay { WindowDragArea(onClick: goHome) }
             }
             .frame(width: controlsWidth)
-            if store.tabsInSidebar {
-                Text(store.windowTitle(for: session))
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(AppPalette.labelPrimary(isDark))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.trailing, max(0, controlsWidth - trailingControlsWidth))
-                HStack(spacing: 0) {
-                    TitlebarTabLayoutButton(tabsInSidebar: true, isDark: isDark, width: 30) {
-                        withAnimation(AppAnimation.reduceMotion ? nil : AppAnimation.panel) {
-                            store.tabsInSidebar = false
-                        }
-                    }
-                    TitlebarShortcutsButton(isDark: isDark, width: 34) {
-                        store.activateWindowSession(session.id)
-                        store.presentShortcutsSheet(in: session.id)
-                    }
+            ZStack {
+                if store.tabsInSidebar {
+                    Text(store.windowTitle(for: session))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(AppPalette.labelPrimary(isDark))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(.trailing, max(0, controlsWidth - trailingControlsWidth))
+                        .transition(.opacity)
+                } else {
+                    TabBarView(store: store, session: session, isDark: isDark)
+                        .transition(.opacity)
                 }
-                .frame(width: trailingControlsWidth, alignment: .trailing)
-            } else {
-                TabBarView(store: store, session: session, isDark: isDark)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(AppAnimation.reduceMotion ? nil : AppAnimation.sidebarToggle, value: store.tabsInSidebar)
+            HStack(spacing: 0) {
+                TitlebarTabLayoutButton(tabsInSidebar: store.tabsInSidebar, isDark: isDark, width: 30) {
+                    store.tabsInSidebar.toggle()
+                }
+                TitlebarShortcutsButton(isDark: isDark, width: 34) {
+                    store.activateWindowSession(session.id)
+                    store.presentShortcutsSheet(in: session.id)
+                }
+            }
+            .frame(width: trailingControlsWidth, alignment: .trailing)
         }
         .background(WindowDragArea())
         .background(AppPalette.tabStripBackground(isDark))
@@ -181,39 +200,54 @@ public struct MainWindowView: View {
 
     private func windowContent(windowWidth: CGFloat) -> some View {
         let showsNavigation = store.isLeftPanelVisible(in: session)
-        let railWidth = store.tabsInSidebar ? SidebarTabMetrics.railWidth : 0
+        let targetRailWidth: CGFloat = store.tabsInSidebar ? SidebarTabMetrics.railWidth : 0
         let defaultWidth = session.activeDocumentTab == nil
             ? HomeTabRootView.sidebarWidth : ReaderLeftSidebarView.width
         let preferredWidth = sidebarWidth.map { CGFloat($0) } ?? defaultWidth
         let minimumWidth: CGFloat = 180
-        let maximumWidth = max(minimumWidth, min(480, windowWidth - railWidth - 360))
+        let maximumWidth = max(minimumWidth, min(480, windowWidth - targetRailWidth - 360))
         let gripWidth: CGFloat = 12
         func boundedWidth(_ width: CGFloat) -> CGFloat {
             min(max(width, minimumWidth), maximumWidth)
         }
         let width = boundedWidth(sidebarResizeWidth ?? preferredWidth)
+        let targetNavWidth: CGFloat = showsNavigation ? width : 0
+        let shouldAnimateNav = sidebarResizeWidth == nil
+            && !AppAnimation.reduceMotion
+            && navAnimatedTabID == session.selectedTabID
         let isCollapsed = !isSidebarHovered && !isSidebarDragging && !isSidebarMenuTracking && !isSidebarResizing
             && session.editingTabGroupID == nil
         let defaultPopupWidth = min(400, max(360, windowWidth * 0.37))
         let popupMin: CGFloat = 240
         // Even a minimum-size window must fit the default popup, or the list opens narrower than intended
-        let popupMax = max(defaultPopupWidth, min(640, windowWidth - railWidth - 320))
+        let popupMax = max(defaultPopupWidth, min(640, windowWidth - targetRailWidth - 320))
         func boundedPopup(_ w: CGFloat) -> CGFloat { min(max(w, popupMin), popupMax) }
         let storedPopupWidth = sidebarPopupWidth.map { CGFloat($0) } ?? defaultPopupWidth
         let popupWidth = boundedPopup(sidebarPopupResizeWidth ?? storedPopupWidth)
-        let visibleTabsWidth = isCollapsed ? railWidth : popupWidth
+        let visibleTabsWidth: CGFloat = store.tabsInSidebar
+            ? (isCollapsed ? SidebarTabMetrics.railWidth : popupWidth)
+            : 0
 
         return HStack(spacing: 0) {
-            if store.tabsInSidebar { Color.clear.frame(width: railWidth) }
-            if showsNavigation {
-                navigationColumn(width: width)
-                    .clipped()
-                    .transition(
-                        AppAnimation.reduceMotion
-                            ? .opacity
-                            : .move(edge: .leading).combined(with: .opacity)
-                    )
+            PanelWidthReveal(width: targetRailWidth) { currentRailWidth in
+                Color.clear.frame(width: max(0, currentRailWidth))
             }
+            .animation(AppAnimation.reduceMotion ? nil : AppAnimation.sidebarToggle, value: store.tabsInSidebar)
+
+            PanelWidthReveal(width: targetNavWidth) { currentNavWidth in
+                if currentNavWidth > 0.5 {
+                    navigationColumn(width: width)
+                        .frame(width: currentNavWidth, alignment: .trailing)
+                        .clipped()
+                        .overlay(alignment: .trailing) {
+                            AppPalette.panelHairline(isDark)
+                                .frame(width: 1)
+                                .allowsHitTesting(false)
+                        }
+                }
+            }
+            .animation(shouldAnimateNav ? AppAnimation.sidebarToggle : nil, value: showsNavigation)
+
             ZStack {
                 if let tab = session.activeDocumentTab {
                     PDFReaderView(store: store, tab: tab).id(tab.id)
@@ -226,7 +260,6 @@ public struct MainWindowView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
         }
-        .animation(sidebarResizeWidth == nil ? AppAnimation.panel : nil, value: showsNavigation)
         .overlay(alignment: .leading) {
             if showsNavigation {
                 ReaderResizeHandle(axis: .horizontal, length: width) { newWidth, ended in
@@ -241,28 +274,29 @@ public struct MainWindowView: View {
                     }
                 }
                 .frame(width: gripWidth)
-                .overlay {
-                    AppPalette.panelHairline(isDark)
-                        .frame(width: 1)
-                        .allowsHitTesting(false)
-                }
-                .offset(x: railWidth + width - gripWidth / 2)
-                .transition(.opacity)
+                .offset(x: targetRailWidth + width - gripWidth / 2)
+                .animation(
+                    sidebarResizeWidth == nil && !AppAnimation.reduceMotion ? AppAnimation.sidebarToggle : nil,
+                    value: store.tabsInSidebar
+                )
                 .onDisappear { sidebarResizeWidth = nil }
             }
         }
-        .animation(sidebarResizeWidth == nil ? AppAnimation.panel : nil, value: showsNavigation)
         .overlay(alignment: .topLeading) {
-            if store.tabsInSidebar {
-                SidebarReveal(width: visibleTabsWidth) { drawerWidth in
+            PanelWidthReveal(width: visibleTabsWidth) { drawerWidth in
+                if drawerWidth > 0.5 {
+                    let railWidth = SidebarTabMetrics.railWidth
                     // The clip and the row highlights use the same animated width. Titles keep
                     // their full layout until the edge reaches the rail.
-                    let expandedLayout = !isCollapsed || drawerWidth > railWidth + 0.5
-                    let reveal = min(1, max(0, (drawerWidth - railWidth) / (popupWidth - railWidth)))
+                    let expandedLayout = store.tabsInSidebar && (!isCollapsed || drawerWidth > railWidth + 0.5)
+                    let reveal = store.tabsInSidebar
+                        ? min(1, max(0, (drawerWidth - railWidth) / max(1, popupWidth - railWidth)))
+                        : 0
                     sidebarTabsColumn(width: expandedLayout ? popupWidth : railWidth,
-                                      visibleWidth: drawerWidth, isCollapsed: !expandedLayout,
+                                      visibleWidth: max(railWidth, drawerWidth),
+                                      isCollapsed: !expandedLayout,
                                       drawerReveal: reveal)
-                    .frame(width: drawerWidth, alignment: .leading)
+                    .frame(width: drawerWidth, alignment: drawerWidth < railWidth ? .trailing : .leading)
                     .background {
                         SidebarBackdropMaterial(isDark: isDark, reveal: reveal)
                             .allowsHitTesting(false)
@@ -277,7 +311,7 @@ public struct MainWindowView: View {
                             .allowsHitTesting(false)
                     }
                     .overlay(alignment: .trailing) {
-                        if !isCollapsed {
+                        if store.tabsInSidebar && !isCollapsed {
                             ReaderResizeHandle(axis: .horizontal, length: popupWidth, priority: 3) { newWidth, ended in
                                 let bounded = boundedPopup(newWidth)
                                 if ended {
@@ -300,21 +334,18 @@ public struct MainWindowView: View {
                     }
                     .shadow(color: .black.opacity(reveal * (isDark ? 0.32 : 0.14)), radius: 16, x: 6, y: 0)
                     .shadow(color: .black.opacity(reveal * (isDark ? 0.16 : 0.06)), radius: 2, x: 1, y: 0)
-                    .background(SidebarTabHoverArea(session: session) { isSidebarHovered = $0 })
+                    .background(SidebarTabHoverArea(session: session) {
+                        if store.tabsInSidebar {
+                            isSidebarHovered = $0
+                        }
+                    })
                 }
-                .animation(AppAnimation.sidebarReveal, value: isCollapsed)
-                .onChange(of: session.editingTabGroupID) { _, newValue in
-                    if newValue == nil {
-                        session.sidebarTabHoverView?.reconcileHover()
-                    }
-                }
-                .onDisappear {
-                    isSidebarHovered = false
-                    isSidebarDragging = false
-                    isSidebarMenuTracking = false
-                    session.sidebarTabHoverView?.isMenuTracking = false
-                    sidebarPopupResizeWidth = nil
-                    isSidebarResizing = false
+            }
+            .animation(AppAnimation.sidebarReveal, value: isCollapsed)
+            .animation(AppAnimation.reduceMotion ? nil : AppAnimation.sidebarToggle, value: store.tabsInSidebar)
+            .onChange(of: session.editingTabGroupID) { _, newValue in
+                if newValue == nil {
+                    session.sidebarTabHoverView?.reconcileHover()
                 }
             }
         }
@@ -344,20 +375,6 @@ public struct MainWindowView: View {
         .frame(width: width, alignment: .leading)
     }
 
-}
-
-private struct SidebarReveal<Content: View>: View, Animatable {
-    var width: CGFloat
-    @ViewBuilder let content: (CGFloat) -> Content
-
-    var animatableData: CGFloat {
-        get { width }
-        set { width = newValue }
-    }
-
-    var body: some View {
-        content(width).transaction { $0.animation = nil }
-    }
 }
 
 /// Window-level cursor arbitration. PDFKit sets its own cursor (pointingHand over image-only pages, iBeam
@@ -693,6 +710,7 @@ struct TitlebarTabLayoutButton: View {
         Button(action: action) {
             Image(systemName: iconName)
                 .font(.system(size: 13, weight: .medium))
+                .contentTransition(.symbolEffect(.replace))
                 .foregroundStyle(isHovered ? AppPalette.labelPrimary(isDark) : AppPalette.labelSecondary(isDark))
                 .frame(width: 26, height: 26)
                 .background(

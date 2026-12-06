@@ -1068,7 +1068,6 @@ public final class AppStore: ObservableObject {
             return (index: i, state: state)
         }
         rememberReadingPositions(of: docPairs.map(\.state))
-        LivePDFViewCache.shared.evict(tabIDs: docPairs.map(\.state.id))
         if recordClosedTabs && !isTerminating {
             rememberClosedTabs(docPairs)
         }
@@ -1091,7 +1090,6 @@ public final class AppStore: ObservableObject {
 
     private func rememberClosedTabs(_ items: [(index: Int, state: DocumentTabState)]) {
         guard !items.isEmpty else { return }
-        LivePDFViewCache.shared.evict(tabIDs: items.map(\.state.id))
         for item in items {
             let state = item.state
             let group = allWindowSessions.compactMap { $0.tabGroup(containing: state.id) }.first
@@ -1846,7 +1844,6 @@ public final class AppStore: ObservableObject {
                     newState.applyClearMarginsIfNeeded()
                 }
                 observeReadingPosition(of: newState)
-                LivePDFViewCache.shared.evict(tabID: oldState.id)
                 let newTab = AppTab.document(newState)
                 windowSession.tabs[idx] = newTab
                 if wasSelected {

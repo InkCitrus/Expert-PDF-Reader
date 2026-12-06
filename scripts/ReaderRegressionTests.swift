@@ -3838,25 +3838,71 @@ struct ReaderRegressionTests {
                 win.orderOut(nil)
             }
 
-            // LivePDFViewCache reuses detached views for the same tab & document, respects active superview guard, and evicts cleanly
+            // LiveTabDeckState mounts tabs lazily in stable order, preserves them across Home/switches, evicts LRU, and drops closed tabs
             do {
-                let cacheURL = try fixture("LiveViewCache")
-                let cacheDoc = PDFDocument(url: cacheURL)!
-                let tabID = UUID()
-                let view = ThemedPDFView()
-                view.document = cacheDoc
-                LivePDFViewCache.shared.store(view, for: tabID)
-                check(LivePDFViewCache.shared.reuseIfAvailable(for: tabID, document: cacheDoc) === view,
-                      "LivePDFViewCache returns cached detached ThemedPDFView for same tab and document")
-                let hostWin = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
-                hostWin.contentView?.addSubview(view)
-                check(LivePDFViewCache.shared.reuseIfAvailable(for: tabID, document: cacheDoc) == nil,
-                      "LivePDFViewCache does not double-mount a ThemedPDFView that still has a superview")
-                view.removeFromSuperview()
+                var deck = LiveTabDeckState(capacity: 3)
+                let t1 = UUID(), t2 = UUID(), t3 = UUID(), t4 = UUID()
+                deck.reconcile(openTabIDs: [t1, t2, t3, t4], activeTabID: t1)
+                check(deck.mountedIDs == [t1], "LiveTabDeckState mounts only visited active tab initially")
+                deck.reconcile(openTabIDs: [t1, t2, t3, t4], activeTabID: t2)
+                deck.reconcile(openTabIDs: [t1, t2, t3, t4], activeTabID: t1)
+                check(deck.mountedIDs == [t1, t2], "LiveTabDeckState keeps stable ForEach mount order across tab switches")
+                // Switching to Home keeps mounted PDFViews warm behind HomeTabRootView
+                deck.reconcile(openTabIDs: [t1, t2, t3, t4], activeTabID: nil)
+                check(deck.mountedIDs == [t1, t2], "LiveTabDeckState preserves mounted tabs while viewing Home")
+                // Visiting t3 fills capacity, visiting t4 evicts LRU (t2, since t1 was visited more recently than t2)
+                deck.reconcile(openTabIDs: [t1, t2, t3, t4], activeTabID: t3)
+                deck.reconcile(openTabIDs: [t4, t3, t1, t2], activeTabID: t4)
+                check(deck.mountedIDs == [t1, t3, t4], "LiveTabDeckState evicts LRU tab while preserving stable order of remaining tabs")
+                // Closing t3 drops it immediately
+                deck.reconcile(openTabIDs: [t4, t1, t2], activeTabID: t4)
+                check(deck.mountedIDs == [t1, t4], "LiveTabDeckState immediately unmounts closed or detached tabs")
+            }
+
+            // Live deck hide/unhide pauses autoScales while inactive, skips hidden tabs in focused(in:)/isLive, and preserves tiles
+            do {
+                let deckURLA = try fixture("DeckTabA")
+                let deckURLB = try fixture("DeckTabB")
+                let docA = PDFDocument(url: deckURLA)!
+                let docB = PDFDocument(url: deckURLB)!
+                let frame = NSRect(x: 0, y: 0, width: 520, height: 640)
+                let hostWin = NSWindow(contentRect: frame, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+                let container = NSView(frame: frame)
+                hostWin.contentView = container
+                let viewA = ThemedPDFView(frame: frame)
+                viewA.wantsLayer = true
+                viewA.autoScales = true
+                viewA.wantsAutoScales = true
+                viewA.document = docA
+                let viewB = ThemedPDFView(frame: frame)
+                viewB.wantsLayer = true
+                viewB.autoScales = true
+                viewB.wantsAutoScales = true
+                viewB.document = docB
+                container.addSubview(viewA)
+                container.addSubview(viewB)
+                viewB.setActiveTab(false)
+                hostWin.orderFrontRegardless()
+                hostWin.layoutIfNeeded()
+                try? await Task.sleep(nanoseconds: 250_000_000)
+
+                check(ThemedPDFView.focused(in: hostWin) === viewA,
+                      "ThemedPDFView.focused skips hidden inactive deck tabs")
+                check(PDFReaderCanvasView.Coordinator.isLive(viewA) && !PDFReaderCanvasView.Coordinator.isLive(viewB),
+                      "Coordinator.isLive reports true only for the active visible tab")
+                check(!viewB.autoScales && viewB.wantsAutoScales,
+                      "inactive deck tab pauses autoScales while remembering wantsAutoScales")
+
+                // Switch active from A -> B -> A and verify zero tile wipe
+                viewA.setActiveTab(false)
+                viewB.setActiveTab(true)
+                check(ThemedPDFView.focused(in: hostWin) === viewB,
+                      "ThemedPDFView.focused tracks newly activated tab")
+                viewB.setActiveTab(false)
+                viewA.setActiveTab(true)
+                check(viewA.autoScales && !viewA.isHidden && PDFReaderCanvasView.Coordinator.isLive(viewA),
+                      "reactivating deck tab immediately restores visibility, autoScales, and live status")
                 hostWin.orderOut(nil)
-                LivePDFViewCache.shared.evict(tabID: tabID)
-                check(LivePDFViewCache.shared.reuseIfAvailable(for: tabID, document: cacheDoc) == nil,
-                      "LivePDFViewCache evicts closed tab views cleanly")
             }
         }
         if !failures.isEmpty {

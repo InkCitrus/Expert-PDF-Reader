@@ -19,6 +19,7 @@ public struct MainWindowView: View {
     @State private var isSidebarMenuTracking = false
     @State private var isDropTargeted = false
     @State private var navAnimatedTabID: UUID?
+    @State private var tabDeck = LiveTabDeckState()
     private var isDark: Bool { colorScheme == .dark }
     private var accent: Color { store.accentColor.color(isDark: isDark) }
 
@@ -87,9 +88,14 @@ public struct MainWindowView: View {
         }
         .onAppear {
             navAnimatedTabID = session.selectedTabID
+            reconcileTabDeck()
         }
         .onChange(of: session.selectedTabID) { _, newID in
             navAnimatedTabID = newID
+            reconcileTabDeck()
+        }
+        .onChange(of: openDocumentTabs.map(\.id)) { _, _ in
+            reconcileTabDeck()
         }
         .onChange(of: store.tabsInSidebar) { _, inSidebar in
             session.tabGroupNameEdit = nil
@@ -198,6 +204,30 @@ public struct MainWindowView: View {
         store.toggleHomeTab(in: session.id)
     }
 
+    private var openDocumentTabs: [DocumentTabState] {
+        session.tabs.compactMap { tab in
+            guard case .document(let state) = tab else { return nil }
+            return state
+        }
+    }
+
+    private func reconcileTabDeck() {
+        tabDeck.reconcile(
+            openTabIDs: openDocumentTabs.map(\.id),
+            activeTabID: session.activeDocumentTab?.id
+        )
+    }
+
+    private var mountedDocumentTabs: [DocumentTabState] {
+        let openTabs = openDocumentTabs
+        let byID = Dictionary(uniqueKeysWithValues: openTabs.map { ($0.id, $0) })
+        let ids = tabDeck.resolvedMountedIDs(
+            openTabIDs: openTabs.map(\.id),
+            activeTabID: session.activeDocumentTab?.id
+        )
+        return ids.compactMap { byID[$0] }
+    }
+
     private func windowContent(windowWidth: CGFloat) -> some View {
         let showsNavigation = store.isLeftPanelVisible(in: session)
         let targetRailWidth: CGFloat = store.tabsInSidebar ? SidebarTabMetrics.railWidth : 0
@@ -249,13 +279,20 @@ public struct MainWindowView: View {
             .animation(shouldAnimateNav ? AppAnimation.sidebarToggle : nil, value: showsNavigation)
 
             ZStack {
-                if let tab = session.activeDocumentTab {
-                    PDFReaderView(store: store, tab: tab).id(tab.id)
-                } else {
+                ForEach(mountedDocumentTabs) { tab in
+                    let isActive = session.selectedTabID == tab.id
+                    PDFReaderView(store: store, tab: tab, isActiveTab: isActive)
+                        .opacity(isActive ? 1 : 0)
+                        .zIndex(isActive ? 1 : 0)
+                        .allowsHitTesting(isActive)
+                        .accessibilityHidden(!isActive)
+                }
+                if session.activeDocumentTab == nil {
                     HomeTabRootView(store: store, session: session)
+                        .zIndex(2)
                 }
             }
-            // Keep heavyweight PDFViews from overlapping during rapid tab switching.
+            // Keep tab switches instantaneous without implicit cross-fades across live PDFViews.
             .transaction { $0.animation = nil }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(
@@ -382,6 +419,50 @@ public struct MainWindowView: View {
 
 }
 
+/// Tracks up to `capacity` recently visited document tabs per window in a stable mount order.
+/// Keeping recent tabs mounted inside the window's `ZStack` avoids detaching `PDFView`s or
+/// collapsing their frames to `0×0` on tab switch (which wipes PDFKit's tile cache and causes
+/// a brief blank-gray flash while tiles re-rasterize asynchronously).
+struct LiveTabDeckState: Equatable {
+    static let defaultCapacity = 6
+
+    /// Stable order used by `ForEach` so switching or reordering tabs never moves mounted views.
+    private(set) var mountedIDs: [UUID] = []
+    /// Oldest-first recency order for bounded LRU eviction.
+    private(set) var recencyOrder: [UUID] = []
+    let capacity: Int
+
+    init(capacity: Int = defaultCapacity) {
+        self.capacity = max(1, capacity)
+    }
+
+    mutating func reconcile(openTabIDs: [UUID], activeTabID: UUID?) {
+        let openSet = Set(openTabIDs)
+        mountedIDs.removeAll { !openSet.contains($0) }
+        recencyOrder.removeAll { !openSet.contains($0) }
+
+        if let activeTabID, openSet.contains(activeTabID) {
+            recencyOrder.removeAll { $0 == activeTabID }
+            recencyOrder.append(activeTabID)
+            if !mountedIDs.contains(activeTabID) {
+                mountedIDs.append(activeTabID)
+            }
+        }
+
+        while mountedIDs.count > capacity {
+            guard let victim = recencyOrder.first(where: { $0 != activeTabID }) else { break }
+            recencyOrder.removeAll { $0 == victim }
+            mountedIDs.removeAll { $0 == victim }
+        }
+    }
+
+    func resolvedMountedIDs(openTabIDs: [UUID], activeTabID: UUID?) -> [UUID] {
+        var copy = self
+        copy.reconcile(openTabIDs: openTabIDs, activeTabID: activeTabID)
+        return copy.mountedIDs
+    }
+}
+
 /// Window-level cursor arbitration. PDFKit sets its own cursor (pointingHand over image-only pages, iBeam
 /// over text) from `-[PDFView mouseMoved:]` on every move, which beats passive cursor rects from views in
 /// front of it — the sidebar popup floats over the page. `ThemedPDFView.mouseMoved` consults `cursor(at:in:)`
@@ -435,8 +516,21 @@ final class ReaderCursorArbiter {
     /// Called synchronously from `ThemedPDFView.mouseMoved` so the region cursor replaces PDFKit's in the
     /// same event (no flash), and from the deferred relayout path.
     func cursor(at point: NSPoint, in window: NSWindow) -> NSCursor? {
-        let live = regions.filter { $0.view?.window === window }.sorted { $0.priority > $1.priority }
+        let live = regions.filter { region in
+            guard let view = region.view, view.window === window else { return false }
+            return Self.isViewVisible(view)
+        }.sorted { $0.priority > $1.priority }
         return resolve(point, live, window)
+    }
+
+    private static func isViewVisible(_ view: NSView) -> Bool {
+        if view.isHiddenOrHasHiddenAncestor { return false }
+        var layer = view.layer
+        while let current = layer {
+            if current.isHidden || current.opacity <= 0.001 { return false }
+            layer = current.superlayer
+        }
+        return true
     }
 
     private func resolve(_ point: NSPoint, _ live: [Region], _ window: NSWindow) -> NSCursor? {
@@ -513,19 +607,25 @@ struct PanelCursorRect: NSViewRepresentable {
         }
 
         override func mouseMoved(with event: NSEvent) {
+            guard !isHiddenOrHasHiddenAncestor else { return }
             if let window, let cursor = ReaderCursorArbiter.shared.cursor(at: event.locationInWindow, in: window) {
                 cursor.set()
             }
             ReaderCursorArbiter.shared.schedule(window)
         }
         override func mouseEntered(with event: NSEvent) {
+            guard !isHiddenOrHasHiddenAncestor else { return }
             if let window, let cursor = ReaderCursorArbiter.shared.cursor(at: event.locationInWindow, in: window) {
                 cursor.set()
             }
             ReaderCursorArbiter.shared.schedule(window)
         }
-        override func mouseExited(with event: NSEvent) { ReaderCursorArbiter.shared.schedule(window) }
+        override func mouseExited(with event: NSEvent) {
+            guard !isHiddenOrHasHiddenAncestor else { return }
+            ReaderCursorArbiter.shared.schedule(window)
+        }
         override func cursorUpdate(with event: NSEvent) {
+            guard !isHiddenOrHasHiddenAncestor else { return }
             if let window, let cursor = ReaderCursorArbiter.shared.cursor(at: event.locationInWindow, in: window) {
                 cursor.set()
             } else {
@@ -541,11 +641,13 @@ struct ReaderResizeHandle: NSViewRepresentable {
     let axis: Axis
     let length: CGFloat
     var priority: Int = 1
+    var isActive: Bool = true
     let onResize: (CGFloat, Bool) -> Void
 
     func makeNSView(context: Context) -> Handle {
         let handle = Handle()
         handle.priority = priority
+        handle.isHidden = !isActive
         return handle
     }
 
@@ -554,6 +656,12 @@ struct ReaderResizeHandle: NSViewRepresentable {
         view.length = length
         view.priority = priority
         view.onResize = onResize
+        if view.isHidden != !isActive {
+            view.isHidden = !isActive
+            if !isActive {
+                view.cancelActiveDrag()
+            }
+        }
     }
 
     final class Handle: NSView {
@@ -571,6 +679,10 @@ struct ReaderResizeHandle: NSViewRepresentable {
         private var dragStart: (position: CGFloat, length: CGFloat)?
         private var cursorTrackingArea: NSTrackingArea?
         private var resizeCursor: NSCursor { axis == .horizontal ? .resizeLeftRight : .resizeUpDown }
+
+        func cancelActiveDrag() {
+            dragStart = nil
+        }
 
         override var mouseDownCanMoveWindow: Bool { false }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -618,7 +730,7 @@ struct ReaderResizeHandle: NSViewRepresentable {
         // floating popup) covers this divider, fighting the arbiter's arrow each frame. Resolve through the
         // arbiter synchronously instead, so the divider yields to whatever is visually on top.
         private func applyArbiterCursor(_ event: NSEvent) {
-            guard let window else { return }
+            guard !isHiddenOrHasHiddenAncestor, let window else { return }
             let cursor = ReaderCursorArbiter.shared.cursor(at: event.locationInWindow, in: window)
             (cursor ?? resizeCursor).set()
         }
@@ -628,7 +740,7 @@ struct ReaderResizeHandle: NSViewRepresentable {
         override func cursorUpdate(with event: NSEvent) { applyArbiterCursor(event) }
 
         override func mouseExited(with event: NSEvent) {
-            guard let window else { return }
+            guard !isHiddenOrHasHiddenAncestor, let window else { return }
             let cursor = ReaderCursorArbiter.shared.cursor(at: event.locationInWindow, in: window)
             (cursor ?? NSCursor.arrow).set()
         }

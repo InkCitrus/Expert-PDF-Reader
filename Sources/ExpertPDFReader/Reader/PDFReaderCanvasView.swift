@@ -14,9 +14,10 @@ import SwiftUI
 /// - Opens at the tab's saved page and zoom (`currentPageIndex`, `zoomScale` / `isAutoScaling`).
 public struct PDFReaderCanvasView: NSViewRepresentable {
     public let pdfDocument: PDFDocument
-    /// Optional tab identifier used to reuse the primary pane's live `ThemedPDFView` across tab switches,
-    /// preserving scroll offset and rendered PDFKit tile caches so switching tabs never flashes blank paper.
-    public let cacheKey: UUID?
+    /// Whether this canvas belongs to the window's currently selected tab. Inactive tabs stay
+    /// attached to the window in a hidden state with auto-scaling paused so switching back is
+    /// instantaneous with intact PDFKit tiles and zero background layout churn.
+    public let isActiveTab: Bool
     @Binding public var currentPageIndex: Int
     @Binding public var zoomScale: CGFloat
     public let layoutMode: ReaderLayoutMode
@@ -72,7 +73,7 @@ public struct PDFReaderCanvasView: NSViewRepresentable {
 
     public init(
         pdfDocument: PDFDocument,
-        cacheKey: UUID? = nil,
+        isActiveTab: Bool = true,
         currentPageIndex: Binding<Int>,
         zoomScale: Binding<CGFloat>,
         layoutMode: ReaderLayoutMode,
@@ -116,7 +117,7 @@ public struct PDFReaderCanvasView: NSViewRepresentable {
         onRemoveHighlight: ((UUID) -> Void)? = nil
     ) {
         self.pdfDocument = pdfDocument
-        self.cacheKey = cacheKey
+        self.isActiveTab = isActiveTab
         self._currentPageIndex = currentPageIndex
         self._zoomScale = zoomScale
         self.layoutMode = layoutMode
@@ -168,43 +169,16 @@ public struct PDFReaderCanvasView: NSViewRepresentable {
     }
 
     public func makeNSView(context: Context) -> PDFView {
-        if let cacheKey,
-           let cached = LivePDFViewCache.shared.reuseIfAvailable(for: cacheKey, document: pdfDocument) {
-            cached.handlesUnfocusedArrowKeys = handlesUnfocusedArrowKeys
-            cached.isApplyingConfiguration = true
-            cached.wantsAutoScales = isAutoScaling
-            if cached.autoScales != isAutoScaling {
-                cached.autoScales = isAutoScaling
-            }
-            if !isAutoScaling {
-                let targetScale = max(0.1, min(10, zoomScale))
-                if abs(cached.scaleFactor - targetScale) > 0.005 {
-                    cached.scaleFactor = targetScale
-                }
-            }
-            if let page = pdfDocument.page(at: currentPageIndex),
-               cached.currentPage.map({ pdfDocument.index(for: $0) }) != currentPageIndex {
-                cached.go(to: page)
-            }
-            cached.isApplyingConfiguration = false
-
-            context.coordinator.hasAppliedLayout = true
-            context.coordinator.spread = cached.appliedSpread
-            context.coordinator.lastLayoutToken = cached.appliedLayoutToken
-            context.coordinator.lastAppliedPageIndex = currentPageIndex
-            context.coordinator.setupNotifications(for: cached)
-            applyConfiguration(to: cached, coordinator: context.coordinator)
-            return cached
-        }
-
         let pdfView = ThemedPDFView()
+        pdfView.isActiveTab = isActiveTab
+        pdfView.isHidden = !isActiveTab
         pdfView.handlesUnfocusedArrowKeys = handlesUnfocusedArrowKeys
         pdfView.wantsLayer = true
         pdfView.layerUsesCoreImageFilters = true
         pdfView.currentTheme = pdfTheme
         pdfView.isDarkUI = isDarkUI
         pdfView.layer?.backgroundColor = pdfTheme.documentBackgroundNSColor(isDarkUI: isDarkUI).cgColor
-        pdfView.autoScales = true
+        pdfView.autoScales = isActiveTab
         pdfView.displaysPageBreaks = true
         pdfView.pageBreakMargins = Self.pageBreakMargins
         pdfView.interpolationQuality = .high
@@ -234,17 +208,14 @@ public struct PDFReaderCanvasView: NSViewRepresentable {
         pdfView.installPersistentHighlights()
         pdfView.installSearchHighlights()
         pdfView.installFloatingSelectionBar()
-        if let cacheKey {
-            LivePDFViewCache.shared.store(pdfView, for: cacheKey)
-        }
         return pdfView
     }
 
     public static func dismantleNSView(_ pdfView: PDFView, coordinator: Coordinator) {
-        // A view being torn down (switching tabs, closing Split View) reports a collapsing scale and
+        // A view being torn down (closing a tab, closing Split View) reports a collapsing scale and
         // a different page; those must not overwrite the tab's saved zoom and page
         coordinator.stopObserving()
-        (pdfView as? ThemedPDFView)?.prepareForReuseCache()
+        (pdfView as? ThemedPDFView)?.cleanupBeforeDismantle()
     }
 
     public func updateNSView(_ pdfView: PDFView, context: Context) {
@@ -321,8 +292,6 @@ public struct PDFReaderCanvasView: NSViewRepresentable {
             pdfView.pageBreakMargins = spread == nil ? Self.pageBreakMargins : Self.spreadPageBreakMargins
             SpreadAlignment.apply(to: pdfDocument, holdsContent: isClearMarginsEnabled, spread: spread)
             coordinator.spread = spread
-            themedView?.appliedSpread = spread
-            themedView?.appliedLayoutToken = layoutToken
             pdfView.layoutDocumentView()
             // Switching between single and two-page layouts refits the width so a spread is never cut off;
             // the first layout keeps the zoom a document reopens with
@@ -359,7 +328,6 @@ public struct PDFReaderCanvasView: NSViewRepresentable {
         // Crop boxes or page rotations changed after layout: re-lay out without moving away from what is being read
         if coordinator.lastLayoutToken != layoutToken {
             coordinator.lastLayoutToken = layoutToken
-            themedView?.appliedLayoutToken = layoutToken
             // Where the reader was before the boxes changed: the view's own idea of it already mixes the old
             // layout with the new page sizes
             let hasPendingJump = coordinator.lastPageJumpToken != pageJumpToken
@@ -400,12 +368,16 @@ public struct PDFReaderCanvasView: NSViewRepresentable {
             themed.isInteractive = isInteractive
             themed.handlesUnfocusedArrowKeys = handlesUnfocusedArrowKeys
             themed.readsRightToLeft = readsRightToLeft
+            let accentOrThemeChanged = themed.currentTheme != pdfTheme || themed.currentAccentColor != accentColor
             themed.currentTheme = pdfTheme
             themed.isDarkUI = isDarkUI
             themed.currentAccentColor = accentColor
             themed.applyThemeLayers()
-            themed.applySelectionAccent()
+            if accentOrThemeChanged {
+                themed.applySelectionAccent()
+            }
             themed.pdfHighlightOverlay.update(highlights: highlights, theme: pdfTheme)
+            themed.setActiveTab(isActiveTab)
         }
 
         if coordinator.lastHighlightRequestToken != highlightRequestToken {
@@ -516,6 +488,7 @@ public struct PDFReaderCanvasView: NSViewRepresentable {
         // 5. Search Highlighted Selections
         if searchMatches.isEmpty {
             coordinator.lastHighlightedMatchID = nil
+            coordinator.lastSearchHighlightKey = nil
             if pdfView.highlightedSelections != nil {
                 pdfView.highlightedSelections = nil
             }
@@ -523,28 +496,36 @@ public struct PDFReaderCanvasView: NSViewRepresentable {
                                                        isNight: pdfTheme == .night)
         } else {
             let isNight = (pdfTheme == .night)
-            let selections = searchMatches.enumerated().compactMap { idx, item -> PDFSelection? in
-                guard let selection = item.selection else { return nil }
-                let sel = selection.copy() as! PDFSelection
-                if isNight {
-                    // PDFKit multiplies highlights onto the page, so the text stays black underneath and the
-                    // Night filter turns it into #BFBFBF ink. These warm colors become amber boxes there
-                    // (#563D05 for the current match, #392905 for the others), keeping the found word readable
-                    // (5:1 or more); dark colors would invert into light boxes behind light text.
-                    sel.color = (idx == selectedMatchIndex)
-                        ? NSColor(srgbRed: 0.81, green: 0.67, blue: 0.36, alpha: 1.0)
-                        : NSColor(srgbRed: 0.87, green: 0.78, blue: 0.58, alpha: 1.0)
-                } else {
-                    sel.color = (idx == selectedMatchIndex)
-                        ? NSColor.systemOrange.withAlphaComponent(0.65)
-                        : NSColor.systemYellow.withAlphaComponent(0.42)
+            let searchKey = Coordinator.SearchHighlightKey(
+                matchIDs: searchMatches.map(\.id),
+                selectedIndex: selectedMatchIndex,
+                isNight: isNight
+            )
+            if coordinator.lastSearchHighlightKey != searchKey {
+                coordinator.lastSearchHighlightKey = searchKey
+                let selections = searchMatches.enumerated().compactMap { idx, item -> PDFSelection? in
+                    guard let selection = item.selection else { return nil }
+                    let sel = selection.copy() as! PDFSelection
+                    if isNight {
+                        // PDFKit multiplies highlights onto the page, so the text stays black underneath and the
+                        // Night filter turns it into #BFBFBF ink. These warm colors become amber boxes there
+                        // (#563D05 for the current match, #392905 for the others), keeping the found word readable
+                        // (5:1 or more); dark colors would invert into light boxes behind light text.
+                        sel.color = (idx == selectedMatchIndex)
+                            ? NSColor(srgbRed: 0.81, green: 0.67, blue: 0.36, alpha: 1.0)
+                            : NSColor(srgbRed: 0.87, green: 0.78, blue: 0.58, alpha: 1.0)
+                    } else {
+                        sel.color = (idx == selectedMatchIndex)
+                            ? NSColor.systemOrange.withAlphaComponent(0.65)
+                            : NSColor.systemYellow.withAlphaComponent(0.42)
+                    }
+                    return sel
                 }
-                return sel
+                pdfView.highlightedSelections = selections
+                themedView?.searchHighlightOverlay.update(matches: searchMatches,
+                                                           selectedIndex: selectedMatchIndex,
+                                                           isNight: isNight)
             }
-            pdfView.highlightedSelections = selections
-            themedView?.searchHighlightOverlay.update(matches: searchMatches,
-                                                       selectedIndex: selectedMatchIndex,
-                                                       isNight: isNight)
             if selectedMatchIndex >= 0 && selectedMatchIndex < searchMatches.count {
                 let activeMatch = searchMatches[selectedMatchIndex]
                 // Compare match IDs, not indices: a new search selects index 0 again
@@ -578,7 +559,13 @@ public struct PDFReaderCanvasView: NSViewRepresentable {
         var lastLayoutToken: Int
         /// The spread layout last applied, so pages whose boxes change later (Clear Margins) are aligned too
         var spread: SpreadAlignment.Spread?
+        struct SearchHighlightKey: Equatable {
+            let matchIDs: [UUID]
+            let selectedIndex: Int
+            let isNight: Bool
+        }
         var lastHighlightedMatchID: UUID?
+        var lastSearchHighlightKey: SearchHighlightKey?
         /// The spot being read, kept up to date while scrolling
         var lastDestination: PDFDestination?
         /// Where to stay while the zoom settles after the crop boxes changed
@@ -620,11 +607,13 @@ public struct PDFReaderCanvasView: NSViewRepresentable {
             }
         }
 
-        /// Only a view on screen with a real size, done applying the zoom and page it opened with,
-        /// reports its page and zoom back to the tab
+        /// Only a view on screen with a real size, in the active tab, and done applying the zoom
+        /// and page it opened with reports its page and zoom back to the tab.
         static func isLive(_ pdfView: PDFView) -> Bool {
-            if let themed = pdfView as? ThemedPDFView, themed.isRestoringInitialState {
-                return false
+            if let themed = pdfView as? ThemedPDFView {
+                if !themed.isActiveTab || themed.isHiddenOrHasHiddenAncestor || themed.isRestoringInitialState {
+                    return false
+                }
             }
             return pdfView.window != nil && pdfView.bounds.width > 1 && pdfView.bounds.height > 1
         }
@@ -783,7 +772,10 @@ public struct PDFReaderCanvasView: NSViewRepresentable {
 
             // Route arrow keys even when a toolbar control has focus.
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak pdfView] event in
-                guard let themed = pdfView as? ThemedPDFView, let window = themed.window, event.window === window else {
+                guard let themed = pdfView as? ThemedPDFView,
+                      themed.isActiveTab,
+                      !themed.isHiddenOrHasHiddenAncestor,
+                      let window = themed.window, event.window === window else {
                     return event
                 }
                 if !themed.isInteractive {
@@ -1430,6 +1422,7 @@ final class ThemedPDFView: PDFView {
     var onInternalLinkJump: ((DocumentTabState.ReadingSpot, Int) -> Void)?
     private var isTrackingInternalLink = false
     var handlesUnfocusedArrowKeys = true
+    var isActiveTab = true
     var isInteractive = true
     var readsRightToLeft = false
     var wantsAutoScales = true
@@ -1476,8 +1469,6 @@ final class ThemedPDFView: PDFView {
     var pendingInitialPage: PDFPage?
     var pendingInitialScale: CGFloat?
     var pendingInitialSpot: DocumentTabState.ReadingSpot?
-    var appliedSpread: SpreadAlignment.Spread?
-    var appliedLayoutToken: Int = 0
     private var isShowingInitialPage = false
     private var hasSettledLiveLayout = false
     private var lastSettledSize: CGSize = .zero
@@ -1490,7 +1481,7 @@ final class ThemedPDFView: PDFView {
         pendingInitialPage != nil || pendingInitialScale != nil || pendingInitialSpot != nil
     }
 
-    func prepareForReuseCache() {
+    func cleanupBeforeDismantle() {
         resizeSettleWorkItem?.cancel()
         resizeSettleWorkItem = nil
         floatingSelectionBar.dismiss()
@@ -1498,20 +1489,73 @@ final class ThemedPDFView: PDFView {
         activeHighlightPopover = nil
         activeHighlightPopoverDelegate = nil
         ocrSelectionOverlay.clear()
-        onStepPage = nil
-        onPaneActivation = nil
-        onToggleBookmarkAtPoint = nil
-        nearbyBookmarkID = nil
-        onAddHighlights = nil
-        onUpdateHighlightColor = nil
-        onUpdateHighlightNote = nil
-        onSelectHighlight = nil
-        displayPageLabel = nil
-        onRemoveHighlight = nil
-        onInternalLinkJump = nil
-        onAutoScalesDidChange = nil
-        onDidSettleLiveLayout = nil
         isApplyingConfiguration = false
+    }
+
+    func setActiveTab(_ active: Bool) {
+        guard isActiveTab != active || isHidden != !active else { return }
+        let becameActive = active && !isActiveTab
+        let wasApplying = isApplyingConfiguration
+        isActiveTab = active
+        if !active {
+            resizeSettleWorkItem?.cancel()
+            resizeSettleWorkItem = nil
+            floatingSelectionBar.dismiss()
+            activeHighlightPopover?.close()
+            activeHighlightPopover = nil
+            activeHighlightPopoverDelegate = nil
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            if autoScales {
+                isApplyingConfiguration = true
+                autoScales = false
+                isApplyingConfiguration = wasApplying
+            }
+            isHidden = true
+            CATransaction.commit()
+            return
+        }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        isHidden = false
+        let sizeChangedWhileHidden = hasSettledLiveLayout
+            && bounds.width > 1 && bounds.height > 1
+            && (abs(bounds.width - lastSettledSize.width) > 0.5 || abs(bounds.height - lastSettledSize.height) > 0.5)
+        if wantsAutoScales && !autoScales {
+            isApplyingConfiguration = true
+            autoScales = true
+            isApplyingConfiguration = wasApplying
+        }
+        if sizeChangedWhileHidden {
+            lastSettledSize = bounds.size
+        }
+        CATransaction.commit()
+
+        settleLiveStateIfNeeded()
+        if sizeChangedWhileHidden {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, PDFReaderCanvasView.Coordinator.isLive(self) else { return }
+                self.onDidSettleLiveLayout?()
+            }
+        }
+        if becameActive {
+            ReaderCursorArbiter.shared.schedule(window)
+            claimInitialKeyboardFocusIfNeeded()
+        }
+    }
+
+    private func claimInitialKeyboardFocusIfNeeded() {
+        guard handlesUnfocusedArrowKeys, isActiveTab, let window else { return }
+        DispatchQueue.main.async { [weak self, weak window] in
+            guard let self, self.isActiveTab, !self.isHiddenOrHasHiddenAncestor,
+                  let window, self.window === window else { return }
+            let responder = window.firstResponder
+            let responderHidden = (responder as? NSView)?.isHiddenOrHasHiddenAncestor == true
+            if responder == nil || responder === window || responder is NSText || responderHidden {
+                window.makeFirstResponder(self)
+            }
+        }
     }
 
     private var textRecognitionTask: Task<Void, Never>?
@@ -1983,9 +2027,15 @@ final class ThemedPDFView: PDFView {
     }
 
     static func focused(in window: NSWindow?) -> ThemedPDFView? {
-        if let view = window?.firstResponder as? NSView, let pdf = enclosingPDFView(of: view) as? ThemedPDFView { return pdf }
+        if let view = window?.firstResponder as? NSView,
+           let pdf = enclosingPDFView(of: view) as? ThemedPDFView,
+           pdf.isActiveTab, !pdf.isHiddenOrHasHiddenAncestor {
+            return pdf
+        }
         func find(_ view: NSView) -> ThemedPDFView? {
-            if let pdf = view as? ThemedPDFView { return pdf }
+            if let pdf = view as? ThemedPDFView, pdf.isActiveTab, !pdf.isHiddenOrHasHiddenAncestor {
+                return pdf
+            }
             return view.subviews.lazy.compactMap(find).first
         }
         return window?.contentView.flatMap(find)
@@ -2082,21 +2132,14 @@ final class ThemedPDFView: PDFView {
         // A newly shown document (opened, or its tab selected) takes the keyboard so ←/→ turn pages right away;
         // otherwise AppKit hands it to the toolbar's search field and the arrows move its caret. Only the
         // primary pane does this, and only while nothing else holds the focus.
-        guard handlesUnfocusedArrowKeys, let window else { return }
-        DispatchQueue.main.async { [weak self, weak window] in
-            guard let self, let window, self.window === window else { return }
-            let responder = window.firstResponder
-            if responder == nil || responder === window || responder is NSText {
-                window.makeFirstResponder(self)
-            }
-        }
+        claimInitialKeyboardFocusIfNeeded()
     }
 
     /// Synchronizes initial page/zoom and fit-width scaling once `PDFView` has both a non-zero frame and a window
     /// (macOS `NSHostingView` sizes `PDFView` before attaching it to `window`, so early `ScaleChanged` events fire
     /// while `window == nil` and would otherwise leave `zoomScale` out of sync).
     private func settleLiveStateIfNeeded() {
-        guard window != nil, bounds.width > 1, bounds.height > 1 else { return }
+        guard isActiveTab, !isHiddenOrHasHiddenAncestor, window != nil, bounds.width > 1, bounds.height > 1 else { return }
 
         if isRestoringInitialState {
             guard !isShowingInitialPage else { return }
@@ -2149,7 +2192,8 @@ final class ThemedPDFView: PDFView {
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                guard self.window != nil, self.bounds.width > 1, self.bounds.height > 1 else {
+                guard self.isActiveTab, !self.isHiddenOrHasHiddenAncestor,
+                      self.window != nil, self.bounds.width > 1, self.bounds.height > 1 else {
                     self.hasSettledLiveLayout = false
                     return
                 }
@@ -2231,62 +2275,6 @@ final class ThemedPDFView: PDFView {
         }
     }
 
-}
-
-/// Bounded LRU pool of detached primary-pane `ThemedPDFView` instances keyed by tab ID.
-/// Reusing a tab's live `PDFView` across tab switches preserves its scroll offset, zoom, and
-/// rendered PDFKit tile backing so switching between open documents never flashes blank paper.
-@MainActor
-final class LivePDFViewCache {
-    static let shared = LivePDFViewCache()
-    private static let maxEntries = 6
-
-    private var viewsByTabID: [UUID: ThemedPDFView] = [:]
-    private var lruOrder: [UUID] = []
-
-    func reuseIfAvailable(for tabID: UUID, document: PDFDocument) -> ThemedPDFView? {
-        guard let view = viewsByTabID[tabID] else { return nil }
-        guard view.superview == nil, view.document === document else {
-            return nil
-        }
-        touch(tabID)
-        return view
-    }
-
-    func store(_ view: ThemedPDFView, for tabID: UUID) {
-        viewsByTabID[tabID] = view
-        touch(tabID)
-        pruneIfNeeded()
-    }
-
-    func evict(tabID: UUID) {
-        viewsByTabID.removeValue(forKey: tabID)
-        lruOrder.removeAll { $0 == tabID }
-    }
-
-    func evict(tabIDs: [UUID]) {
-        guard !tabIDs.isEmpty else { return }
-        let set = Set(tabIDs)
-        for id in set {
-            viewsByTabID.removeValue(forKey: id)
-        }
-        lruOrder.removeAll { set.contains($0) }
-    }
-
-    private func touch(_ tabID: UUID) {
-        lruOrder.removeAll { $0 == tabID }
-        lruOrder.append(tabID)
-    }
-
-    private func pruneIfNeeded() {
-        while lruOrder.count > Self.maxEntries {
-            guard let victimIndex = lruOrder.firstIndex(where: { viewsByTabID[$0]?.superview == nil }) else {
-                break
-            }
-            let victimID = lruOrder.remove(at: victimIndex)
-            viewsByTabID.removeValue(forKey: victimID)
-        }
-    }
 }
 
 // MARK: - SpreadAlignment (two-page layouts meet at the spine)

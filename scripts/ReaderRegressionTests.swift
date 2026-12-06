@@ -390,6 +390,38 @@ struct ReaderRegressionTests {
             check(groups2.count == 2 && groups2.allSatisfy { $0.allChildren.count == 2 },
                   "two-column staggered baselines partition into two separate column paragraphs")
 
+            let leftLines = ["Left paragraph starts on this row.", "Left paragraph continues at the edge.",
+                             "Left paragraph ends on the third row."]
+            let rightLines = ["Right paragraph starts on this row.", "Right paragraph continues on its side.",
+                              "Right paragraph ends on the third row."]
+            let fullCaption = "One caption stretches across the gutter and above both columns of the page."
+            let alignedColumns = makePDF { ctx in
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+                let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)]
+                (fullCaption as NSString).draw(at: CGPoint(x: 50, y: 660), withAttributes: attrs)
+                for (index, pair) in zip(leftLines, rightLines).enumerated() {
+                    let y = 612 - 16 * index
+                    (pair.0 as NSString).draw(at: CGPoint(x: 50, y: y), withAttributes: attrs)
+                    (pair.1 as NSString).draw(at: CGPoint(x: 319, y: y), withAttributes: attrs)
+                }
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            let (alignedWindow, alignedRoot) = buildAccessibilityRoot(for: alignedColumns)
+            defer { alignedWindow.orderOut(nil) }
+            let alignedElements = alignedRoot?.allChildren ?? []
+            let alignedParagraphs = alignedElements.filter { $0.accessibilityRole() == .group }
+                .sorted { $0.pageRect.minX < $1.pageRect.minX }
+            check(alignedParagraphs.count == 2
+                  && alignedParagraphs.first?.allChildren.compactMap { $0.accessibilityValue() as? String } == leftLines
+                  && alignedParagraphs.last?.allChildren.compactMap { $0.accessibilityValue() as? String } == rightLines
+                  && alignedParagraphs.first.map { $0.pageRect.maxX < 319 } == true
+                  && alignedParagraphs.last.map { $0.pageRect.minX > 310 } == true,
+                  "screenshot lines and paragraphs stay in their columns when the baselines align across a narrow gutter")
+            check(alignedElements.contains { $0.accessibilityRole() == .staticText
+                && ($0.accessibilityValue() as? String) == fullCaption && $0.pageRect.maxX > 319 },
+                  "screenshot selection preserves a caption spanning both columns")
+
             // 3. Paragraphs inside a framed panel and direct GeometryElement.accessibilityHitTest
             let framedParaPDF = makePDF { ctx in
                 ctx.setStrokeColor(gray: 0.2, alpha: 1)

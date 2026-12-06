@@ -185,30 +185,38 @@ final class PDFContentAccessibility {
         var regionRows = regions.map { _ in [RowSlice]() }
         var regionTableLines = regions.map { _ in [GeometryElement]() }
         var figureLabels = regions.map { _ in [String]() }
-        var plainRows: [RowSlice] = []
-        for row in geometry.rows {
-            for (frame, subRow) in Self.split(row, across: regions.map(\.bounds)) {
-                let clean = geometry.text(for: subRow, on: page)
-                guard !clean.isEmpty else { continue }
-                if let frame, regions[frame].kind == .figure {
-                    figureLabels[frame].append(clean)
-                    continue
-                }
-                let bounds = frame.map { subRow.bounds.intersection(regions[$0].bounds) } ?? subRow.bounds
-                guard !bounds.isNull, !bounds.isEmpty else { continue }
-                if let frame {
-                    if regions[frame].kind == .table {
-                        let line = GeometryElement(page: page, rect: bounds, view: view, role: .staticText, label: nil)
-                        line.setAccessibilityValue(clean)
-                        regionTableLines[frame].append(line)
-                    } else {
-                        regionRows[frame].append(RowSlice(row: subRow, bounds: bounds, text: clean))
-                    }
-                } else {
-                    plainRows.append(RowSlice(row: subRow, bounds: bounds, text: clean))
-                }
+        let regionBounds = regions.map(\.bounds)
+        let classifiedRows = geometry.rows.flatMap { Self.split($0, across: regionBounds) }
+        for (frame, subRow) in classifiedRows {
+            guard let frame else { continue }
+            let clean = geometry.text(for: subRow, on: page)
+            guard !clean.isEmpty else { continue }
+            if regions[frame].kind == .figure {
+                figureLabels[frame].append(clean)
+                continue
+            }
+            let bounds = subRow.bounds.intersection(regions[frame].bounds)
+            guard !bounds.isNull, !bounds.isEmpty else { continue }
+            if regions[frame].kind == .table {
+                let line = GeometryElement(page: page, rect: bounds, view: view, role: .staticText, label: nil)
+                line.setAccessibilityValue(clean)
+                regionTableLines[frame].append(line)
+            } else {
+                regionRows[frame].append(RowSlice(row: subRow, bounds: bounds, text: clean))
             }
         }
+
+        // Free text uses the same column boundaries as mouse selection. Keep the original
+        // physical rows inside framed regions for tables and displayed equations.
+        let plainLayout = geometry.selectionColumns.isEmpty
+            ? classifiedRows
+            : geometry.selectionRows.flatMap { Self.split($0, across: regionBounds) }
+        let plainRows = plainLayout.compactMap { frame, row -> RowSlice? in
+            guard frame == nil, !row.bounds.isNull, !row.bounds.isEmpty else { return nil }
+            let clean = geometry.text(for: row, on: page)
+            return clean.isEmpty ? nil : RowSlice(row: row, bounds: row.bounds, text: clean)
+        }
+
         var childRegions = regions.map { _ in [GeometryElement]() }
         var topRegions: [GeometryElement] = []
         for i in regions.indices.sorted(by: { area(regions[$0].bounds) < area(regions[$1].bounds) }) {

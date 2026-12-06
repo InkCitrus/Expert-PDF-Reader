@@ -17,6 +17,8 @@ final class NativePDFPageGeometry {
     private static let cache = NSMapTable<PDFPage, NativePDFPageGeometry>(keyOptions: .weakMemory, valueOptions: .strongMemory)
     let cropBox: CGRect
     let rows: [Row]
+    let selectionRows: [Row]
+    let selectionColumns: [Range<Int>]
     let verticalSpans: [CGRect]
     let excludedIndices: IndexSet
     let needsDirectSelection: Bool
@@ -528,10 +530,114 @@ final class NativePDFPageGeometry {
             let order = row.glyphs.sorted { $0.bounds.minX < $1.bounds.minX }.compactMap { $0.ranges.first?.location }
             return zip(order, order.dropFirst()).contains { $0 > $1 }
         }
+        let layout = Self.arrangeSelectionRows(clampedRows, fontHeight: typicalHeight, pageWidth: cropBox.width)
         self.excludedIndices = excluded
-        self.needsDirectSelection = oversized || interleaved || !excluded.isEmpty
+        self.needsDirectSelection = oversized || interleaved || !excluded.isEmpty || !layout.columns.isEmpty
         self.rows = clampedRows
+        self.selectionRows = layout.rows
+        self.selectionColumns = layout.columns
         self.verticalSpans = Self.coalesceVerticalSpans(clampedPieces, rowHeight: rowHeight, cropBox: cropBox, rows: clampedRows)
+    }
+
+    /// Find repeated gaps between substantial lines. A spanning line ends a column section,
+    /// so captions and headings can coexist with columns on the same page.
+    private static func arrangeSelectionRows(
+        _ rows: [Row], fontHeight: CGFloat, pageWidth: CGFloat
+    ) -> (rows: [Row], columns: [Range<Int>]) {
+        let minimumGap = max(fontHeight * 1.5, pageWidth * 0.018)
+        let minimumLineWidth = max(fontHeight * 5, pageWidth * 0.12)
+        var gaps: [(row: Int, span: ClosedRange<CGFloat>)] = []
+        for (index, row) in rows.enumerated() {
+            let ink = row.glyphs.filter { !$0.isWhitespace }
+            guard let first = ink.first, let last = ink.last else { continue }
+            var rightEdge = first.bounds.maxX
+            for glyph in ink.dropFirst() {
+                let next = glyph.bounds.minX
+                if next - rightEdge >= minimumGap,
+                   rightEdge - first.bounds.minX >= minimumLineWidth,
+                   last.bounds.maxX - next >= minimumLineWidth {
+                    gaps.append((index, rightEdge...next))
+                }
+                rightEdge = max(rightEdge, glyph.bounds.maxX)
+            }
+            guard row.bounds.width >= minimumLineWidth else { continue }
+            // Staggered columns can have separate rows even though their baselines are nearby.
+            for other in rows[(index + 1)...] {
+                if row.bounds.midY - other.bounds.midY > fontHeight * 1.4 { break }
+                guard other.bounds.width >= minimumLineWidth else { continue }
+                let left = min(row.bounds.maxX, other.bounds.maxX)
+                let right = max(row.bounds.minX, other.bounds.minX)
+                if right - left >= minimumGap {
+                    gaps.append((index, left...right))
+                }
+            }
+        }
+
+        var splitX: CGFloat?
+        var support = 1
+        var narrowestGap = CGFloat.infinity
+        for gap in gaps {
+            let width = gap.span.upperBound - gap.span.lowerBound
+            let midpoint = gap.span.lowerBound + width / 2
+            let matching = Set(gaps.lazy.filter { $0.span.contains(midpoint) }.map(\.row)).count
+            if matching > support || (matching == support && matching >= 2 && width < narrowestGap) {
+                splitX = midpoint
+                support = matching
+                narrowestGap = width
+            }
+        }
+        guard let splitX else { return (rows, []) }
+
+        var ordered: [Row] = []
+        var columns: [Range<Int>] = []
+        var originalSection: [Row] = []
+        var leftColumn: [Row] = []
+        var rightColumn: [Row] = []
+
+        func finishSection() {
+            defer {
+                originalSection.removeAll(keepingCapacity: true)
+                leftColumn.removeAll(keepingCapacity: true)
+                rightColumn.removeAll(keepingCapacity: true)
+            }
+            guard leftColumn.filter({ $0.bounds.width >= minimumLineWidth }).count >= 2,
+                  rightColumn.filter({ $0.bounds.width >= minimumLineWidth }).count >= 2,
+                  let leftFirst = leftColumn.first, let leftLast = leftColumn.last,
+                  let rightFirst = rightColumn.first, let rightLast = rightColumn.last,
+                  min(leftFirst.bounds.maxY, rightFirst.bounds.maxY)
+                    - max(leftLast.bounds.minY, rightLast.bounds.minY) >= fontHeight else {
+                ordered.append(contentsOf: originalSection)
+                return
+            }
+            for column in [leftColumn, rightColumn] {
+                let start = ordered.count
+                ordered.append(contentsOf: column.sorted { $0.bounds.midY > $1.bounds.midY })
+                columns.append(start..<ordered.count)
+            }
+        }
+
+        for row in rows {
+            let left = row.glyphs.filter { $0.bounds.midX < splitX }
+            let right = row.glyphs.filter { $0.bounds.midX >= splitX }
+            let leftEdge = left.lazy.filter { !$0.isWhitespace }.map(\.bounds.maxX).max()
+            let rightEdge = right.lazy.filter { !$0.isWhitespace }.map(\.bounds.minX).min()
+            if let leftEdge, let rightEdge, rightEdge - leftEdge < minimumGap {
+                finishSection()
+                ordered.append(row)
+                continue
+            }
+            originalSection.append(row)
+            if leftEdge != nil {
+                let bounds = left.reduce(CGRect.null) { $0.union($1.bounds) }
+                leftColumn.append(Row(bounds: bounds, glyphs: left))
+            }
+            if rightEdge != nil {
+                let bounds = right.reduce(CGRect.null) { $0.union($1.bounds) }
+                rightColumn.append(Row(bounds: bounds, glyphs: right))
+            }
+        }
+        finishSection()
+        return columns.isEmpty ? (rows, []) : (ordered, columns)
     }
 
     /// Coalesce vertically stacked delimiter or rule fragments into continuous vertical spans.
@@ -597,14 +703,14 @@ final class NativePDFPageGeometry {
         }
     }
 
-    func nearestRow(to point: CGPoint) -> Int? {
-        rows.indices.min {
+    func nearestSelectionRow(to point: CGPoint) -> Int? {
+        selectionRows.indices.min {
             func distance(_ box: CGRect) -> CGFloat {
                 let dy = max(0, max(box.minY - point.y, point.y - box.maxY))
                 let dx = max(0, max(box.minX - point.x, point.x - box.maxX))
                 return dy * dy + dx * dx
             }
-            return distance(rows[$0].bounds) < distance(rows[$1].bounds)
+            return distance(selectionRows[$0].bounds) < distance(selectionRows[$1].bounds)
         }
     }
 

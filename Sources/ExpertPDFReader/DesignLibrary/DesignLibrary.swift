@@ -486,13 +486,13 @@ public enum AppPalette {
         isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.07)
     }
 
-    // Home Tab (aligned with neutral panel sidebar + crisp paper content)
+    // Home Tab (opaque sidebar + white page)
     public static func homeSidebarBackground(_ isDark: Bool) -> Color {
-        panelBackground(isDark)
+        Color(hex: isDark ? 0x1F1F22 : 0xF1F3F5)
     }
 
     public static func homeSidebarSelection(_ isDark: Bool) -> Color {
-        sidebarRowSelected(isDark)
+        Color(hex: isDark ? 0x313136 : 0xE3E6EA)
     }
 
     public static func homeContentBackground(_ isDark: Bool) -> Color {
@@ -500,11 +500,11 @@ public enum AppPalette {
     }
 
     public static func homeCardBackground(_ isDark: Bool) -> Color {
-        Color(hex: isDark ? 0x222226 : 0xF5F5F7)
+        Color(hex: isDark ? 0x242427 : 0xF5F5F7)
     }
 
     public static func homeCardHover(_ isDark: Bool) -> Color {
-        Color(hex: isDark ? 0x2A2A2F : 0xECECEF)
+        Color(hex: isDark ? 0x2C2C30 : 0xEEEEF1)
     }
 
     // Accent Colors

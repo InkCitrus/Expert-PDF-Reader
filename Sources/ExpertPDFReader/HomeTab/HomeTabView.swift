@@ -14,12 +14,8 @@ public struct HomeTabRootView: View {
     @State private var isDropTargeted = false
     @State private var librarySearchText: String = ""
     @State private var librarySortOrder: LibrarySortOrder = .recent
-    @State private var isSortHovered = false
     @State private var sortAnchor = NSViewAnchor()
-    @FocusState private var isSearchFocused: Bool
-    @Namespace private var viewModeNamespace
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.appAccentColor) private var accent
     private var isDark: Bool { colorScheme == .dark }
 
     private enum LibraryViewMode: String, CaseIterable, Identifiable {
@@ -117,23 +113,23 @@ public struct HomeTabRootView: View {
 
     private var pageContent: some View {
         ScrollView(.vertical, showsIndicators: true) {
-            VStack(alignment: .leading, spacing: 28) {
+            VStack(alignment: .leading, spacing: 32) {
                 switch isStandaloneSplitPane ? .home : session.homeCurrentPage {
                 case .home:
                     homePageSections
-                        .transition(.opacity)
+                        .transition(.opacity.combined(with: .offset(y: 6)))
                 case .recents:
                     recentsFullPage
-                        .transition(.opacity)
+                        .transition(.opacity.combined(with: .offset(y: 6)))
                 case .favorites:
                     favoritesFullPage
-                        .transition(.opacity)
+                        .transition(.opacity.combined(with: .offset(y: 6)))
                 }
             }
-            .animation(AppAnimation.sidebarSwitch, value: session.homeCurrentPage)
+            .animation(AppAnimation.panel, value: session.homeCurrentPage)
             .frame(maxWidth: Self.maxColumnWidth, alignment: .leading)
             .padding(.horizontal, isStandaloneSplitPane ? 24 : Self.minimumGutter)
-            .padding(.top, isStandaloneSplitPane ? 20 : 28)
+            .padding(.top, isStandaloneSplitPane ? 22 : 34)
             .padding(.bottom, 40)
             .frame(maxWidth: .infinity)
         }
@@ -142,7 +138,7 @@ public struct HomeTabRootView: View {
     // MARK: - Home Page Sections
 
     private var homePageSections: some View {
-        VStack(alignment: .leading, spacing: 26) {
+        VStack(alignment: .leading, spacing: 30) {
             pageTitle(
                 isStandaloneSplitPane ? L10n.tr("选择对比文档", "Select Document to Compare") : L10n.tr("主页", "Home"),
                 subtitle: isStandaloneSplitPane ? L10n.tr("点击任一文档，或将 PDF 拖放到下方，在分屏中打开", "Click any document or drag a PDF below to open in split view") : nil
@@ -158,7 +154,7 @@ public struct HomeTabRootView: View {
                 items: store.recentDocuments,
                 actions: isStandaloneSplitPane ? [] : [
                     HomeSectionAction(title: L10n.tr("查看全部", "See All"), trailingIcon: "chevron.right") {
-                        withAnimation(AppAnimation.sidebarSwitch) {
+                        withAnimation(AppAnimation.panel) {
                             session.homeCurrentPage = .recents
                         }
                     }
@@ -174,7 +170,7 @@ public struct HomeTabRootView: View {
                 items: store.favoriteDocuments,
                 actions: isStandaloneSplitPane ? [] : [
                     HomeSectionAction(title: L10n.tr("查看全部", "See All"), trailingIcon: "chevron.right") {
-                        withAnimation(AppAnimation.sidebarSwitch) {
+                        withAnimation(AppAnimation.panel) {
                             session.homeCurrentPage = .favorites
                         }
                     }
@@ -204,11 +200,11 @@ public struct HomeTabRootView: View {
             if items.isEmpty {
                 HStack(spacing: 12) {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(AppPalette.sidebarRowSelected(isDark))
-                        .frame(width: 30, height: 30)
+                        .fill(isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.045))
+                        .frame(width: 32, height: 32)
                         .overlay(
                             Image(systemName: emptyIcon)
-                                .font(.system(size: 13, weight: .medium))
+                                .font(.system(size: 13.5, weight: .medium))
                                 .foregroundColor(AppPalette.labelTertiary(isDark))
                         )
                     Text(emptyText)
@@ -217,14 +213,14 @@ public struct HomeTabRootView: View {
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 14)
-                .padding(.vertical, 11)
+                .padding(.vertical, 12)
                 .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(AppPalette.homeCardBackground(isDark))
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(isDark ? Color(hex: 0x1D1E22) : Color(hex: 0xF7F8FA))
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(AppPalette.sidebarRowSelectedBorder(isDark), lineWidth: 0.5)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.055), lineWidth: 0.75)
                 )
             } else {
                 documentsGrid(Array(items.prefix(Self.homeSectionItemLimit)), allowsRemoval: allowsRemoval)
@@ -238,13 +234,10 @@ public struct HomeTabRootView: View {
 
     private var recentsFullPage: some View {
         let filtered = filteredAndSortedDocuments(from: store.recentDocuments)
-        return VStack(alignment: .leading, spacing: 20) {
+        return VStack(alignment: .leading, spacing: 22) {
             libraryHeaderRow(
-                icon: "clock.fill",
-                iconTint: accent,
                 title: L10n.tr("最近打开", "Recents"),
-                totalCount: store.recentDocuments.count,
-                filteredCount: filtered.count,
+                count: store.recentDocuments.count,
                 showsControls: !store.recentDocuments.isEmpty,
                 destructiveTitle: L10n.tr("清除全部", "Clear All"),
                 onDestructive: { store.confirmClearRecents(in: session.id) }
@@ -252,8 +245,7 @@ public struct HomeTabRootView: View {
 
             if store.recentDocuments.isEmpty {
                 HomeEmptyStateView(
-                    icon: "clock.fill",
-                    iconTint: accent,
+                    icon: "clock",
                     title: L10n.tr("暂无最近打开的 PDF 文档", "No Recent PDF Documents"),
                     subtitle: L10n.tr("打开过的文件会自动显示在这里，方便随时继续阅读。", "Opened files will appear here automatically so you can continue reading anytime."),
                     actionTitle: L10n.tr("打开文件", "Open File"),
@@ -274,13 +266,10 @@ public struct HomeTabRootView: View {
 
     private var favoritesFullPage: some View {
         let filtered = filteredAndSortedDocuments(from: store.favoriteDocuments)
-        return VStack(alignment: .leading, spacing: 20) {
+        return VStack(alignment: .leading, spacing: 22) {
             libraryHeaderRow(
-                icon: "star.fill",
-                iconTint: AppPalette.systemYellow,
                 title: L10n.tr("收藏夹", "Favorites"),
-                totalCount: store.favoriteDocuments.count,
-                filteredCount: filtered.count,
+                count: store.favoriteDocuments.count,
                 showsControls: !store.favoriteDocuments.isEmpty,
                 destructiveTitle: L10n.tr("清除全部", "Clear All"),
                 onDestructive: { store.confirmClearFavorites(in: session.id) }
@@ -288,14 +277,13 @@ public struct HomeTabRootView: View {
 
             if store.favoriteDocuments.isEmpty {
                 HomeEmptyStateView(
-                    icon: "star.fill",
-                    iconTint: AppPalette.systemYellow,
+                    icon: "star",
                     title: L10n.tr("收藏夹为空", "Favorites is Empty"),
                     subtitle: L10n.tr("将鼠标悬停在任意文档上并点按星标，即可将其加入收藏夹。", "Hover over any document and click the star to add it to Favorites."),
                     actionTitle: L10n.tr("返回主页", "Back to Home"),
                     isDark: isDark,
                     action: {
-                        withAnimation(AppAnimation.sidebarSwitch) {
+                        withAnimation(AppAnimation.panel) {
                             session.homeCurrentPage = .home
                         }
                     }
@@ -311,100 +299,60 @@ public struct HomeTabRootView: View {
     }
 
     private func libraryHeaderRow(
-        icon: String,
-        iconTint: Color,
         title: String,
-        totalCount: Int,
-        filteredCount: Int,
+        count: Int,
         showsControls: Bool,
         destructiveTitle: String,
         onDestructive: @escaping () -> Void
     ) -> some View {
-        let isFiltering = !librarySearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return VStack(alignment: .leading, spacing: 14) {
-            // Tier 1: Editorial Page Identity + Quiet Top-Right Clear All
-            HStack(alignment: .center, spacing: 12) {
-                if !session.isHomeSidebarVisible {
-                    HomeSubtleActionButton(
-                        title: L10n.tr("主页", "Home"),
-                        leadingIcon: "chevron.backward",
-                        isGhost: true,
-                        height: 28,
-                        isDark: isDark
-                    ) {
-                        withAnimation(AppAnimation.sidebarSwitch) {
-                            session.homeCurrentPage = .home
-                        }
+        let titleBadge = HStack(alignment: .center, spacing: 10) {
+            if !session.isHomeSidebarVisible {
+                HomeSubtleActionButton(
+                    title: L10n.tr("主页", "Home"),
+                    leadingIcon: "chevron.backward",
+                    isDark: isDark
+                ) {
+                    withAnimation(AppAnimation.snappy) {
+                        session.homeCurrentPage = .home
                     }
                 }
+            }
 
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                iconTint.opacity(isDark ? 0.22 : 0.16),
-                                iconTint.opacity(isDark ? 0.12 : 0.08)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
+            HStack(alignment: .firstTextBaseline, spacing: 9) {
+                pageTitle(title)
+                if count > 0 {
+                    Text("\(count)")
+                        .font(.system(size: 12, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundColor(AppPalette.labelTertiary(isDark))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.055))
                         )
-                    )
-                    .frame(width: 32, height: 32)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .strokeBorder(iconTint.opacity(isDark ? 0.30 : 0.22), lineWidth: 0.5)
-                    )
-                    .overlay(
-                        Image(systemName: icon)
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(iconTint)
-                    )
-                    .accessibilityHidden(true)
+                }
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
 
-                HStack(alignment: .center, spacing: 9) {
-                    pageTitle(title)
-                    if totalCount > 0 {
-                        Text("\(totalCount)")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .monospacedDigit()
-                            .contentTransition(.numericText())
-                            .foregroundColor(AppPalette.labelTertiary(isDark))
-                            .padding(.horizontal, 7.5)
-                            .padding(.vertical, 2)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(AppPalette.sidebarRowSelected(isDark))
-                            )
+        return Group {
+            if showsControls {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .center, spacing: 14) {
+                        titleBadge
+                        Spacer(minLength: 12)
+                        libraryToolbar(destructiveTitle: destructiveTitle, onDestructive: onDestructive)
+                    }
+
+                    VStack(alignment: .leading, spacing: 12) {
+                        titleBadge
+                        libraryToolbar(destructiveTitle: destructiveTitle, onDestructive: onDestructive)
                     }
                 }
-
-                Spacer(minLength: 12)
-
-                if showsControls {
-                    HomeSubtleActionButton(
-                        title: destructiveTitle,
-                        leadingIcon: "trash",
-                        isDestructive: true,
-                        isGhost: true,
-                        height: 28,
-                        isDark: isDark,
-                        action: onDestructive
-                    )
-                }
+            } else {
+                titleBadge
             }
-
-            // Tier 2: Aligned Library Utility Bar (Search on left, Sort + View Mode on right)
-            if showsControls {
-                libraryToolbar(
-                    isFiltering: isFiltering,
-                    filteredCount: filteredCount,
-                    totalCount: totalCount
-                )
-            }
-
-            Rectangle()
-                .fill(AppPalette.panelSeparator(isDark).opacity(0.75))
-                .frame(height: 1)
         }
     }
 
@@ -425,72 +373,93 @@ public struct HomeTabRootView: View {
     }
 
     private var controlSurfaceFill: Color {
-        AppPalette.toolbarControlFill(isDark).opacity(isDark ? 0.65 : 0.62)
-    }
-
-    private var controlSurfaceHoverFill: Color {
-        AppPalette.toolbarControlFill(isDark).opacity(isDark ? 0.92 : 0.92)
+        isDark ? Color(hex: 0x222327) : Color(hex: 0xF4F5F7)
     }
 
     private var controlSurfaceBorder: Color {
-        AppPalette.sidebarRowSelectedBorder(isDark)
+        isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.08)
     }
 
-    private func libraryToolbar(isFiltering: Bool, filteredCount: Int, totalCount: Int) -> some View {
-        HStack(spacing: 10) {
-            // Left-aligned Search Field (lines up cleanly with grid/list left edge)
-            HStack(spacing: 7) {
+    private func libraryToolbar(destructiveTitle: String, onDestructive: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 11.5, weight: .medium))
-                    .foregroundColor(isSearchFocused ? accent : AppPalette.labelTertiary(isDark))
+                    .foregroundColor(AppPalette.labelTertiary(isDark))
                 TextField(L10n.tr("搜索文档…", "Filter documents…"), text: $librarySearchText)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 12.5))
+                    .font(.system(size: 12))
                     .foregroundColor(AppPalette.labelPrimary(isDark))
-                    .tint(accent)
-                    .focused($isSearchFocused)
-                if isFiltering {
-                    Text("\(filteredCount)/\(totalCount)")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .monospacedDigit()
-                        .foregroundColor(AppPalette.labelTertiary(isDark))
-                        .transition(.opacity)
-                }
                 if !librarySearchText.isEmpty {
                     Button {
                         librarySearchText = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 11.5))
-                            .foregroundColor(AppPalette.labelTertiary(isDark))
+                            .font(.system(size: 11))
+                            .foregroundColor(AppPalette.labelQuaternary(isDark))
                     }
                     .buttonStyle(.plain)
-                    .transition(.opacity)
                 }
             }
-            .padding(.horizontal, 10)
-            .frame(minWidth: 160, idealWidth: 248, maxWidth: 272, minHeight: 30, maxHeight: 30)
+            .padding(.horizontal, 9)
+            .frame(minWidth: 140, idealWidth: 180, maxWidth: 204, minHeight: 30, maxHeight: 30)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(isSearchFocused ? AppPalette.sheetCardBackground(isDark) : AppPalette.homeCardBackground(isDark))
+                    .fill(controlSurfaceFill)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(
-                        isSearchFocused ? accent.opacity(0.65) : controlSurfaceBorder,
-                        lineWidth: isSearchFocused ? 1.25 : 0.5
-                    )
+                    .strokeBorder(controlSurfaceBorder, lineWidth: 1)
             )
-            .animation(AppAnimation.micro, value: isSearchFocused)
-            .animation(AppAnimation.micro, value: librarySearchText.isEmpty)
 
-            Spacer(minLength: 8)
+            // View Mode Switch (Grid / List)
+            HStack(spacing: 2) {
+                ForEach(LibraryViewMode.allCases) { mode in
+                    let isSelected = (libraryViewMode == mode)
+                    Button {
+                        withAnimation(AppAnimation.snappy) {
+                            libraryViewModeRaw = mode.rawValue
+                        }
+                    } label: {
+                        Image(systemName: mode.iconName)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundColor(isSelected ? AppPalette.labelPrimary(isDark) : AppPalette.labelTertiary(isDark))
+                            .frame(width: 26, height: 24)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(isSelected ? AppPalette.segmentedThumb(isDark) : Color.clear)
+                                    .shadow(
+                                        color: isSelected ? Color.black.opacity(isDark ? 0.30 : 0.08) : .clear,
+                                        radius: 1.5,
+                                        x: 0,
+                                        y: 0.5
+                                    )
+                            )
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(mode.tooltip)
+                    .accessibilityLabel(Text(mode.tooltip))
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                }
+            }
+            .padding(2.5)
+            .frame(height: 30)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(controlSurfaceFill)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(controlSurfaceBorder, lineWidth: 1)
+            )
+            .fixedSize(horizontal: true, vertical: false)
 
-            // Quiet Sort Pop-Up Button
+            // Sort Pop-Up Button
             Button {
                 let items = LibrarySortOrder.allCases.map { order in
                     NativeMenuItem.action(order.title, isChecked: librarySortOrder == order) {
-                        withAnimation(AppAnimation.sidebarSwitch) {
+                        withAnimation(AppAnimation.snappy) {
                             librarySortOrder = order
                         }
                     }
@@ -508,98 +477,53 @@ public struct HomeTabRootView: View {
                         .font(.system(size: 8.5, weight: .semibold))
                         .foregroundColor(AppPalette.labelTertiary(isDark))
                 }
-                .foregroundColor(isSortHovered ? AppPalette.labelPrimary(isDark) : AppPalette.labelSecondary(isDark))
-                .padding(.horizontal, 9)
-                .frame(height: 28)
+                .foregroundColor(AppPalette.labelPrimary(isDark))
+                .padding(.horizontal, 10)
+                .frame(height: 30)
                 .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(isSortHovered ? AppPalette.sidebarRowHover(isDark) : Color.clear)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(controlSurfaceFill)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(isSortHovered ? controlSurfaceBorder : Color.clear, lineWidth: 0.5)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(controlSurfaceBorder, lineWidth: 1)
                 )
-                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .animation(AppAnimation.micro, value: isSortHovered)
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
             .buttonStyle(TactilePressButtonStyle())
             .fixedSize(horizontal: true, vertical: false)
-            .onHover { isSortHovered = $0 }
             .background(ViewAnchorRepresentable(anchor: sortAnchor).allowsHitTesting(false))
 
-            // View Mode Switch (Grid / List — matching PanelSegmentedControl)
-            HStack(spacing: 2) {
-                ForEach(LibraryViewMode.allCases) { mode in
-                    let isSelected = (libraryViewMode == mode)
-                    Button {
-                        withAnimation(AppAnimation.sidebarSwitch) {
-                            libraryViewModeRaw = mode.rawValue
-                        }
-                    } label: {
-                        Image(systemName: mode.iconName)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundColor(isSelected ? accent : AppPalette.labelSecondary(isDark))
-                            .frame(width: 27, height: 23)
-                            .background {
-                                if isSelected {
-                                    RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-                                        .fill(AppPalette.segmentedThumb(isDark))
-                                        .shadow(
-                                            color: Color.black.opacity(isDark ? 0.35 : 0.10),
-                                            radius: 1.5,
-                                            x: 0,
-                                            y: 0.5
-                                        )
-                                        .matchedGeometryEffect(id: "libraryViewModeThumb", in: viewModeNamespace)
-                                }
-                            }
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(mode.tooltip)
-                    .accessibilityLabel(Text(mode.tooltip))
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
-                }
-            }
-            .padding(2.5)
-            .frame(height: 28)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(AppPalette.segmentedTrack(isDark))
+            HomeSubtleActionButton(
+                title: destructiveTitle,
+                leadingIcon: "trash",
+                isDestructive: true,
+                height: 30,
+                isDark: isDark,
+                action: onDestructive
             )
-            .fixedSize(horizontal: true, vertical: false)
         }
     }
 
     private var noMatchesState: some View {
-        VStack(spacing: 12) {
-            RoundedRectangle(cornerRadius: 15, style: .continuous)
-                .fill(AppPalette.homeCardBackground(isDark))
-                .frame(width: 54, height: 54)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 15, style: .continuous)
-                        .strokeBorder(AppPalette.sidebarRowSelectedBorder(isDark), lineWidth: 0.5)
-                )
-                .overlay(
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 21, weight: .medium))
-                        .foregroundColor(AppPalette.labelTertiary(isDark))
-                )
+        VStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 24, weight: .light))
+                .foregroundColor(AppPalette.labelQuaternary(isDark))
             Text(L10n.tr("没有匹配结果", "No Matches Found"))
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundColor(AppPalette.labelPrimary(isDark))
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundColor(AppPalette.labelSecondary(isDark))
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 64)
+        .padding(.vertical, 56)
     }
 
     // MARK: - Shared Pieces
 
     private func pageTitle(_ title: String, subtitle: String? = nil) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 6) {
             Text(title)
-                .font(.system(size: isStandaloneSplitPane ? 22 : 26, weight: .bold))
-                .tracking(-0.35)
+                .font(.system(size: isStandaloneSplitPane ? 22 : 28, weight: .bold))
                 .foregroundColor(AppPalette.labelPrimary(isDark))
             if let subtitle {
                 Text(subtitle)
@@ -648,22 +572,21 @@ public struct HomeTabRootView: View {
                 )
                 if index < items.count - 1 {
                     Rectangle()
-                        .fill(AppPalette.sheetCardDivider(isDark))
+                        .fill(AppPalette.panelSeparator(isDark))
                         .frame(height: 1)
-                        .padding(.leading, 64)
+                        .padding(.leading, 56)
                 }
             }
         }
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(AppPalette.sheetCardBackground(isDark))
+                .fill(isDark ? Color(hex: 0x1D1E22) : Color(hex: 0xFAFBFD))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(AppPalette.sheetCardBorder(isDark), lineWidth: 0.5)
+                .strokeBorder(isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.065), lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .shadow(color: Color.black.opacity(isDark ? 0.22 : 0.04), radius: 8, x: 0, y: 2)
     }
 
     private func openFilePicker() {
@@ -758,7 +681,7 @@ struct HomeTabSidebarView: View {
             ForEach(HomeTabPage.allCases) { page in
                 let isSelected = (session.homeCurrentPage == page)
                 Button {
-                    withAnimation(AppAnimation.sidebarSwitch) {
+                    withAnimation(AppAnimation.snappy) {
                         session.homeCurrentPage = page
                     }
                 } label: {
@@ -890,24 +813,14 @@ struct HomeSidebarRowLabel: View {
             if isSelected, let selectionNamespace {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(AppPalette.homeSidebarSelection(isDark))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .strokeBorder(AppPalette.sidebarRowSelectedBorder(isDark), lineWidth: 0.5)
-                    )
                     .matchedGeometryEffect(id: "homeSidebarSelection", in: selectionNamespace)
             } else {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(
                         isSelected
                             ? AppPalette.homeSidebarSelection(isDark)
-                            : (isHovered ? AppPalette.sidebarRowHover(isDark) : Color.clear)
+                            : (isHovered ? AppPalette.homeSidebarSelection(isDark).opacity(0.55) : Color.clear)
                     )
-                    .overlay {
-                        if isSelected {
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(AppPalette.sidebarRowSelectedBorder(isDark), lineWidth: 0.5)
-                        }
-                    }
             }
         }
         .contentShape(Rectangle())
@@ -935,33 +848,31 @@ struct HomeSectionHeader: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
-            HStack(alignment: .center, spacing: 7) {
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
                 Text(title)
-                    .font(.system(size: 16, weight: .semibold))
-                    .tracking(-0.2)
+                    .font(.system(size: 17, weight: .bold))
                     .foregroundColor(AppPalette.labelPrimary(isDark))
                 if count > 0 {
                     Text("\(count)")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 11.5, weight: .semibold))
                         .monospacedDigit()
                         .foregroundColor(AppPalette.labelTertiary(isDark))
                         .padding(.horizontal, 6.5)
                         .padding(.vertical, 1.5)
                         .background(
                             Capsule(style: .continuous)
-                                .fill(AppPalette.sidebarRowSelected(isDark))
+                                .fill(isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.055))
                         )
                 }
             }
             Spacer()
-            HStack(spacing: 4) {
+            HStack(spacing: 6) {
                 ForEach(actions) { item in
                     HomeSubtleActionButton(
                         title: item.title,
                         leadingIcon: item.leadingIcon,
                         trailingIcon: item.trailingIcon,
                         isDestructive: item.isDestructive,
-                        isGhost: true,
                         isDark: isDark,
                         action: item.action
                     )
@@ -976,7 +887,6 @@ struct HomeSubtleActionButton: View {
     var leadingIcon: String? = nil
     var trailingIcon: String? = nil
     var isDestructive: Bool = false
-    var isGhost: Bool = false
     var height: CGFloat = 26
     let isDark: Bool
     let action: () -> Void
@@ -988,27 +898,19 @@ struct HomeSubtleActionButton: View {
             return AppPalette.systemRed.opacity(isDark ? 0.14 : 0.08)
         }
         if isHovered {
-            return isGhost
-                ? AppPalette.sidebarRowHover(isDark)
-                : AppPalette.toolbarControlFill(isDark)
+            return isDark ? Color(hex: 0x2B2C32) : Color(hex: 0xECEEF2)
         }
-        return isGhost
-            ? Color.clear
-            : AppPalette.toolbarControlFill(isDark).opacity(isDark ? 0.65 : 0.62)
+        return isDark ? Color(hex: 0x222327) : Color(hex: 0xF4F5F7)
     }
 
     private var borderColor: Color {
         if isHovered && isDestructive {
-            return AppPalette.systemRed.opacity(isDark ? 0.36 : 0.24)
+            return AppPalette.systemRed.opacity(isDark ? 0.40 : 0.25)
         }
-        if isGhost {
-            return isHovered ? AppPalette.sidebarRowSelectedBorder(isDark) : Color.clear
-        }
-        return AppPalette.sidebarRowSelectedBorder(isDark)
+        return isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.08)
     }
 
     var body: some View {
-        let radius: CGFloat = height >= 28 ? 7 : 6
         Button(action: action) {
             HStack(spacing: 4.5) {
                 if let leadingIcon {
@@ -1028,17 +930,17 @@ struct HomeSubtleActionButton: View {
                     ? (isDestructive ? AppPalette.systemRed : AppPalette.labelPrimary(isDark))
                     : AppPalette.labelSecondary(isDark)
             )
-            .padding(.horizontal, isGhost ? 8 : 10)
+            .padding(.horizontal, 10)
             .frame(height: height)
             .background(
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                RoundedRectangle(cornerRadius: height >= 28 ? 8 : 7, style: .continuous)
                     .fill(fillColor)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(borderColor, lineWidth: 0.5)
+                RoundedRectangle(cornerRadius: height >= 28 ? 8 : 7, style: .continuous)
+                    .strokeBorder(borderColor, lineWidth: 1)
             )
-            .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: height >= 28 ? 8 : 7, style: .continuous))
             .animation(AppAnimation.micro, value: isHovered)
         }
         .buttonStyle(TactilePressButtonStyle())
@@ -1082,9 +984,9 @@ struct HomeDropAreaCard: View {
     @State private var isHovered = false
 
     private var cardBackground: some View {
-        let surface = isHovered
-            ? (isDark ? Color.white.opacity(0.055) : accent.opacity(0.045))
-            : AppPalette.homeCardBackground(isDark)
+        let surface = isDark
+            ? Color.white.opacity(isHovered ? 0.055 : 0.03)
+            : Color(hex: isHovered ? 0xEEF2FA : 0xF5F7FA)
         let strokeColor = isHovered
             ? accent.opacity(0.65)
             : (isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.12))
@@ -1229,29 +1131,17 @@ struct DocumentCardView: View {
     }
 
     private var coverPedestal: some View {
-        let pedestalShape = RoundedRectangle(cornerRadius: 13, style: .continuous)
-        let coverShape = RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-        let hasProgressBar = progressFraction.map { $0 > 0 && $0 < 1 } ?? false
-        let topTone: Color = isDark
-            ? (isHovered ? Color(hex: 0x2F2F35) : Color(hex: 0x26262B))
-            : (isHovered ? Color(hex: 0xF1F1F4) : Color(hex: 0xF7F7F9))
-        let bottomTone: Color = isHovered ? AppPalette.homeCardHover(isDark) : AppPalette.homeCardBackground(isDark)
-
-        return ZStack {
-            pedestalShape
-                .fill(
-                    LinearGradient(
-                        colors: [topTone, bottomTone],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-            pedestalShape
+        ZStack {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(isDark
+                      ? Color(hex: isHovered ? 0x26272C : 0x1F2024)
+                      : Color(hex: isHovered ? 0xECEEF3 : 0xF3F4F7))
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(
-                    isHovered
-                        ? (isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.10))
-                        : AppPalette.sidebarRowSelectedBorder(isDark),
-                    lineWidth: 0.5
+                    isDark
+                        ? Color.white.opacity(isHovered ? 0.12 : 0.07)
+                        : Color.black.opacity(isHovered ? 0.09 : 0.05),
+                    lineWidth: 1
                 )
 
             Image(nsImage: PDFThumbnailCache.shared.themedCover(for: item, theme: pdfTheme))
@@ -1259,90 +1149,61 @@ struct DocumentCardView: View {
                 .interpolation(.high)
                 .aspectRatio(contentMode: .fit)
                 .accessibilityHidden(true)
-                .frame(maxWidth: 112, maxHeight: hasProgressBar ? 136 : 142)
-                .clipShape(coverShape)
+                .frame(maxWidth: 108, maxHeight: 140)
                 .overlay(
-                    coverShape
-                        .stroke(Color.black.opacity(isDark ? 0.45 : 0.11), lineWidth: 0.5)
+                    Rectangle()
+                        .stroke(Color.black.opacity(isDark ? 0.40 : 0.10), lineWidth: 0.5)
                 )
                 .overlay(alignment: .leading) {
                     Rectangle()
-                        .fill(Color.white.opacity(isDark ? 0.12 : 0.50))
+                        .fill(Color.white.opacity(isDark ? 0.10 : 0.45))
                         .frame(width: 1.5)
-                        .clipShape(coverShape)
                 }
-                .scaleEffect(isHovered && !AppAnimation.reduceMotion ? 1.025 : 1.0)
-                .offset(y: (hasProgressBar ? -3 : 0) + (isHovered && !AppAnimation.reduceMotion ? -3 : 0))
+                .scaleEffect(isHovered ? 1.025 : 1.0)
+                .offset(y: isHovered ? -2 : 0)
                 .shadow(
-                    color: Color.black.opacity(isDark ? 0.35 : 0.08),
-                    radius: 1.5,
+                    color: Color.black.opacity(isDark ? 0.50 : (isHovered ? 0.16 : 0.11)),
+                    radius: isHovered ? 9 : 5,
                     x: 0,
-                    y: 1
-                )
-                .shadow(
-                    color: Color.black.opacity(isDark ? 0.52 : (isHovered ? 0.17 : 0.10)),
-                    radius: isHovered ? 12 : 6,
-                    x: 0,
-                    y: isHovered ? 7 : 3.5
+                    y: isHovered ? 5 : 2.5
                 )
         }
-        .frame(height: 174)
+        .frame(height: 166)
         .overlay(alignment: .topTrailing) {
             favoriteBadge
         }
-        .overlay(alignment: .bottom) {
+        .overlay(alignment: .bottomLeading) {
             if let fraction = progressFraction, fraction > 0 && fraction < 1 {
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
-                        Capsule(style: .continuous)
-                            .fill(isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.09))
-                        Capsule(style: .continuous)
+                        Rectangle()
+                            .fill(isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.08))
+                        Rectangle()
                             .fill(accent)
-                            .frame(width: max(8, geo.size.width * fraction))
+                            .frame(width: max(6, geo.size.width * fraction))
                     }
                 }
-                .frame(height: 3.5)
-                .padding(.horizontal, 12)
-                .padding(.bottom, 8)
+                .frame(height: 3)
             }
         }
-        .clipShape(pedestalShape)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private var titleLabels: some View {
-        VStack(alignment: .leading, spacing: 3.5) {
+        VStack(alignment: .leading, spacing: 3) {
             Text(item.title)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundColor(AppPalette.labelPrimary(isDark))
                 .lineLimit(2)
-                .lineSpacing(1.5)
                 .multilineTextAlignment(.leading)
                 .truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
 
-            HStack(spacing: 4) {
-                if let progressLabel {
-                    Text(progressLabel)
-                        .font(.system(size: 11, weight: .medium))
-                        .monospacedDigit()
-                        .foregroundColor(accent)
-                    if !item.dateOpenedText.isEmpty {
-                        Text("·")
-                            .font(.system(size: 11))
-                            .foregroundColor(AppPalette.labelQuaternary(isDark))
-                        Text(item.dateOpenedText)
-                            .font(.system(size: 11.5))
-                            .monospacedDigit()
-                            .foregroundColor(AppPalette.labelTertiary(isDark))
-                    }
-                } else {
-                    Text(subtitleText)
-                        .font(.system(size: 11.5))
-                        .monospacedDigit()
-                        .foregroundColor(AppPalette.labelTertiary(isDark))
-                }
-            }
-            .lineLimit(1)
+            Text(subtitleText)
+                .font(.system(size: 11.5))
+                .monospacedDigit()
+                .foregroundColor(AppPalette.labelTertiary(isDark))
+                .lineLimit(1)
         }
         .padding(.horizontal, 2)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1365,8 +1226,8 @@ struct DocumentCardView: View {
         .accessibilityLabel(Text(item.title))
         .accessibilityAddTraits(.isButton)
         .accessibilityAction(.default, onOpen)
-        .animation(AppAnimation.sidebarSwitch, value: isHovered)
-        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+        .animation(AppAnimation.snappy, value: isHovered)
+        .transition(.opacity.combined(with: .scale(scale: 0.94)))
         .onHover { isHovered = $0 }
         .onDisappear { filenamePreview.hide() }
         .onTapGesture(perform: onOpen)
@@ -1397,7 +1258,6 @@ struct DocumentListRowView: View {
 
     @Environment(\.appAccentColor) private var accent
     @State private var isHovered = false
-    @State private var isFinderHovered = false
 
     private var metaText: String {
         let countText = item.pageCount > 0 ? L10n.pageCountText(item.pageCount) : ""
@@ -1406,28 +1266,20 @@ struct DocumentListRowView: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(isHovered ? AppPalette.homeCardHover(isDark) : AppPalette.homeCardBackground(isDark))
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(AppPalette.sidebarRowSelectedBorder(isDark), lineWidth: 0.5)
-                Image(nsImage: PDFThumbnailCache.shared.themedCover(for: item, theme: pdfTheme))
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fit)
-                    .frame(maxWidth: 26, maxHeight: 36)
-                    .clipShape(RoundedRectangle(cornerRadius: 1.5, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                            .stroke(Color.black.opacity(isDark ? 0.40 : 0.10), lineWidth: 0.5)
-                    )
-                    .shadow(color: Color.black.opacity(isDark ? 0.35 : 0.10), radius: 2, x: 0, y: 1)
-            }
-            .frame(width: 38, height: 46)
+            Image(nsImage: PDFThumbnailCache.shared.themedCover(for: item, theme: pdfTheme))
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+                .frame(width: 30, height: 40)
+                .overlay(
+                    Rectangle()
+                        .stroke(Color.black.opacity(isDark ? 0.35 : 0.10), lineWidth: 0.5)
+                )
+                .shadow(color: Color.black.opacity(isDark ? 0.35 : 0.08), radius: 2, x: 0, y: 1)
 
-            VStack(alignment: .leading, spacing: 2.5) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(item.title)
-                    .font(.system(size: 13.5, weight: .medium))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundColor(AppPalette.labelPrimary(isDark))
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -1435,7 +1287,6 @@ struct DocumentListRowView: View {
                 if !metaText.isEmpty {
                     Text(metaText)
                         .font(.system(size: 11.5))
-                        .monospacedDigit()
                         .foregroundColor(AppPalette.labelTertiary(isDark))
                         .lineLimit(1)
                 }
@@ -1444,11 +1295,11 @@ struct DocumentListRowView: View {
 
             if let progressLabel {
                 Text(progressLabel)
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 11, weight: .medium))
                     .monospacedDigit()
                     .foregroundColor(accent)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
                     .background(
                         Capsule(style: .continuous)
                             .fill(accent.opacity(isDark ? 0.16 : 0.10))
@@ -1462,40 +1313,20 @@ struct DocumentListRowView: View {
                     .foregroundColor(AppPalette.labelTertiary(isDark))
             }
 
-            HStack(spacing: 2) {
-                if isHovered {
-                    Button(action: onShowInFinder) {
-                        Image(systemName: "folder")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundColor(isFinderHovered ? AppPalette.labelPrimary(isDark) : AppPalette.labelSecondary(isDark))
-                            .frame(width: 26, height: 26)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(isFinderHovered ? AppPalette.sidebarRowSelected(isDark) : Color.clear)
-                            )
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .onHover { isFinderHovered = $0 }
-                    .help(L10n.tr("在 Finder 中显示", "Show in Finder"))
-                    .transition(.opacity)
-                }
-
-                Button(action: onToggleFavorite) {
-                    Image(systemName: item.isFavorite ? "star.fill" : "star")
-                        .font(.system(size: 12, weight: .medium))
-                        .symbolEffect(.bounce, value: item.isFavorite)
-                        .foregroundColor(item.isFavorite ? AppPalette.systemYellow : AppPalette.labelTertiary(isDark))
-                        .frame(width: 26, height: 26)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .opacity(item.isFavorite || isHovered ? 1 : 0.35)
-                .help(item.isFavorite ? L10n.tr("取消收藏", "Remove from Favorites") : L10n.tr("添加到收藏", "Add to Favorites"))
+            Button(action: onToggleFavorite) {
+                Image(systemName: item.isFavorite ? "star.fill" : "star")
+                    .font(.system(size: 12, weight: .medium))
+                    .symbolEffect(.bounce, value: item.isFavorite)
+                    .foregroundColor(item.isFavorite ? AppPalette.systemYellow : AppPalette.labelQuaternary(isDark))
+                    .frame(width: 26, height: 26)
+                    .contentShape(Circle())
             }
+            .buttonStyle(.plain)
+            .opacity(item.isFavorite || isHovered ? 1 : 0.45)
+            .help(item.isFavorite ? L10n.tr("取消收藏", "Remove from Favorites") : L10n.tr("添加到收藏", "Add to Favorites"))
         }
         .padding(.horizontal, 14)
-        .frame(height: 60)
+        .frame(height: 54)
         .background(isHovered ? AppPalette.rowHover(isDark) : Color.clear)
         .contentShape(Rectangle())
         .animation(AppAnimation.micro, value: isHovered)
@@ -1522,7 +1353,6 @@ struct DocumentListRowView: View {
 
 struct HomeEmptyStateView: View {
     let icon: String
-    var iconTint: Color? = nil
     let title: String
     let subtitle: String
     let actionTitle: String
@@ -1530,46 +1360,23 @@ struct HomeEmptyStateView: View {
     let action: () -> Void
 
     var body: some View {
-        VStack(spacing: 14) {
-            let tint = iconTint ?? AppPalette.labelTertiary(isDark)
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            tint.opacity(isDark ? 0.20 : 0.13),
-                            tint.opacity(isDark ? 0.10 : 0.06)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                .frame(width: 58, height: 58)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(tint.opacity(isDark ? 0.28 : 0.20), lineWidth: 0.5)
-                )
-                .overlay(
-                    Image(systemName: icon)
-                        .font(.system(size: 24, weight: .medium))
-                        .foregroundColor(tint)
-                )
-
-            VStack(spacing: 5) {
-                Text(title)
-                    .font(.system(size: 15.5, weight: .semibold))
-                    .foregroundColor(AppPalette.labelPrimary(isDark))
-                Text(subtitle)
-                    .font(.system(size: 12.5))
-                    .foregroundColor(AppPalette.labelSecondary(isDark))
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 360)
-            }
-
+        VStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 36, weight: .light))
+                .foregroundColor(AppPalette.labelQuaternary(isDark))
+            Text(title)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(AppPalette.labelPrimary(isDark))
+            Text(subtitle)
+                .font(.system(size: 12.5))
+                .foregroundColor(AppPalette.labelSecondary(isDark))
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 380)
             HomePrimaryButton(title: actionTitle, action: action)
-                .padding(.top, 2)
+                .padding(.top, 4)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 64)
+        .padding(.vertical, 56)
     }
 }
 

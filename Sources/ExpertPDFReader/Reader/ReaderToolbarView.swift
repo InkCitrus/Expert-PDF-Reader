@@ -326,9 +326,7 @@ public struct ReaderToolbarView: View {
             guard !Task.isCancelled else { return }
             tab.performSearch(jumpToFirstMatch: false)
             if !trimmed.isEmpty {
-                withAnimation(AppAnimation.panel) {
-                    tab.isSearchVisible = true
-                }
+                tab.isSearchVisible = true
             }
         }
     }
@@ -347,15 +345,11 @@ public struct ReaderToolbarView: View {
         } else {
             tab.performSearch(jumpToFirstMatch: true)
         }
-        withAnimation(AppAnimation.panel) {
-            tab.isSearchVisible = true
-        }
+        tab.isSearchVisible = true
     }
 
     private func endSearch() {
-        withAnimation(AppAnimation.panel) {
-            tab.endSearch()
-        }
+        tab.endSearch()
         isSearchFieldFocused = false
     }
 }

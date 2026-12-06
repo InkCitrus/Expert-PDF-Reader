@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import Foundation
 import PDFKit
+import SwiftUI
 import UniformTypeIdentifiers
 
 @main
@@ -3860,6 +3861,95 @@ struct ReaderRegressionTests {
                 let reenteredCh2 = PDFOutlinePanel.reconciledScrollExpansion(state: leftCh2, targetAncestors: [ch2.id])
                 check(reenteredCh2.expandedIDs == [ch1.id, ch2.id] && reenteredCh2.autoExpandedIDs == [ch2.id],
                       "re-entering a previously collapsed chapter auto-expands it again")
+            }
+
+            // TabStripAnchor inactive outgoing strip must not steal session.tabStripView during layout toggle
+            do {
+                let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+                let session = ReaderWindowSession(isPrimary: true, tabs: [.home(UUID())], selectedTabID: UUID())
+                let activeHost = NSHostingView(rootView: TabStripAnchor(session: session, axis: .horizontal, isActive: true).frame(width: 400, height: 40))
+                let outgoingHost = NSHostingView(rootView: TabStripAnchor(session: session, axis: .vertical, isActive: false).frame(width: 48, height: 300))
+                win.contentView?.addSubview(activeHost)
+                win.contentView?.addSubview(outgoingHost)
+                win.layoutIfNeeded()
+                let claimed = session.tabStripView
+                check(claimed != nil && claimed!.isDescendant(of: activeHost),
+                      "TabStripAnchor active strip retains session.tabStripView while inactive outgoing strip finishes animating")
+                outgoingHost.removeFromSuperview()
+                check(session.tabStripView === claimed,
+                      "unmounting inactive outgoing TabStripAnchor leaves active session.tabStripView intact")
+                var reveal = PanelWidthReveal(width: 0) { _ in EmptyView() }
+                reveal.animatableData = 240
+                check(reveal.width == 240 && reveal.animatableData == 240,
+                      "PanelWidthReveal animates panel width cleanly")
+                win.orderOut(nil)
+            }
+
+            // LiveTabDeckState mounts tabs lazily in stable order, preserves them across Home/switches, evicts LRU, and drops closed tabs
+            do {
+                var deck = LiveTabDeckState(capacity: 3)
+                let t1 = UUID(), t2 = UUID(), t3 = UUID(), t4 = UUID()
+                deck.reconcile(openTabIDs: [t1, t2, t3, t4], activeTabID: t1)
+                check(deck.mountedIDs == [t1], "LiveTabDeckState mounts only visited active tab initially")
+                deck.reconcile(openTabIDs: [t1, t2, t3, t4], activeTabID: t2)
+                deck.reconcile(openTabIDs: [t1, t2, t3, t4], activeTabID: t1)
+                check(deck.mountedIDs == [t1, t2], "LiveTabDeckState keeps stable ForEach mount order across tab switches")
+                // Switching to Home keeps mounted PDFViews warm behind HomeTabRootView
+                deck.reconcile(openTabIDs: [t1, t2, t3, t4], activeTabID: nil)
+                check(deck.mountedIDs == [t1, t2], "LiveTabDeckState preserves mounted tabs while viewing Home")
+                // Visiting t3 fills capacity, visiting t4 evicts LRU (t2, since t1 was visited more recently than t2)
+                deck.reconcile(openTabIDs: [t1, t2, t3, t4], activeTabID: t3)
+                deck.reconcile(openTabIDs: [t4, t3, t1, t2], activeTabID: t4)
+                check(deck.mountedIDs == [t1, t3, t4], "LiveTabDeckState evicts LRU tab while preserving stable order of remaining tabs")
+                // Closing t3 drops it immediately
+                deck.reconcile(openTabIDs: [t4, t1, t2], activeTabID: t4)
+                check(deck.mountedIDs == [t1, t4], "LiveTabDeckState immediately unmounts closed or detached tabs")
+            }
+
+            // Live deck hide/unhide pauses autoScales while inactive, skips hidden tabs in focused(in:)/isLive, and preserves tiles
+            do {
+                let deckURLA = try fixture("DeckTabA")
+                let deckURLB = try fixture("DeckTabB")
+                let docA = PDFDocument(url: deckURLA)!
+                let docB = PDFDocument(url: deckURLB)!
+                let frame = NSRect(x: 0, y: 0, width: 520, height: 640)
+                let hostWin = NSWindow(contentRect: frame, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+                let container = NSView(frame: frame)
+                hostWin.contentView = container
+                let viewA = ThemedPDFView(frame: frame)
+                viewA.wantsLayer = true
+                viewA.autoScales = true
+                viewA.wantsAutoScales = true
+                viewA.document = docA
+                let viewB = ThemedPDFView(frame: frame)
+                viewB.wantsLayer = true
+                viewB.autoScales = true
+                viewB.wantsAutoScales = true
+                viewB.document = docB
+                container.addSubview(viewA)
+                container.addSubview(viewB)
+                viewB.setActiveTab(false)
+                hostWin.orderFrontRegardless()
+                hostWin.layoutIfNeeded()
+                try? await Task.sleep(nanoseconds: 250_000_000)
+
+                check(ThemedPDFView.focused(in: hostWin) === viewA,
+                      "ThemedPDFView.focused skips hidden inactive deck tabs")
+                check(PDFReaderCanvasView.Coordinator.isLive(viewA) && !PDFReaderCanvasView.Coordinator.isLive(viewB),
+                      "Coordinator.isLive reports true only for the active visible tab")
+                check(!viewB.autoScales && viewB.wantsAutoScales,
+                      "inactive deck tab pauses autoScales while remembering wantsAutoScales")
+
+                // Switch active from A -> B -> A and verify zero tile wipe
+                viewA.setActiveTab(false)
+                viewB.setActiveTab(true)
+                check(ThemedPDFView.focused(in: hostWin) === viewB,
+                      "ThemedPDFView.focused tracks newly activated tab")
+                viewB.setActiveTab(false)
+                viewA.setActiveTab(true)
+                check(viewA.autoScales && !viewA.isHidden && PDFReaderCanvasView.Coordinator.isLive(viewA),
+                      "reactivating deck tab immediately restores visibility, autoScales, and live status")
+                hostWin.orderOut(nil)
             }
         }
         if !failures.isEmpty {

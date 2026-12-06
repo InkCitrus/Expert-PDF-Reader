@@ -62,7 +62,10 @@ final class PDFContentAccessibility {
     }
 
     func children() -> [Any]? {
-        guard let view = pdfView, let document = view.document, !document.isLocked,
+        guard let view = pdfView,
+              !view.isHiddenOrHasHiddenAncestor,
+              (view as? ThemedPDFView)?.isActiveTab != false,
+              let document = view.document, !document.isLocked,
               !view.visiblePages.isEmpty else { return nil }
         var result: [Any] = []
         for page in view.visiblePages.sorted(by: { document.index(for: $0) < document.index(for: $1) }) {

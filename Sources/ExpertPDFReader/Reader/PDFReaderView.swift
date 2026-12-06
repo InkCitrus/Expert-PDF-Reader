@@ -8,15 +8,17 @@ import SwiftUI
 public struct PDFReaderView: View {
     @ObservedObject var store: AppStore
     @ObservedObject var tab: DocumentTabState
+    public let isActiveTab: Bool
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appAccentColor) private var accent
     @State private var draggedPaneLength: CGFloat?
     private var isDark: Bool { colorScheme == .dark }
 
-    public init(store: AppStore, tab: DocumentTabState) {
+    public init(store: AppStore, tab: DocumentTabState, isActiveTab: Bool = true) {
         self.store = store
         self.tab = tab
+        self.isActiveTab = isActiveTab
     }
 
     public var body: some View {
@@ -34,20 +36,27 @@ public struct PDFReaderView: View {
                 }
                 .clipped()
 
-            if tab.isSearchVisible {
-                SearchResultsPanel(tab: tab, isDark: isDark)
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            PanelWidthReveal(width: tab.isSearchVisible ? SearchResultsPanel.width : 0) { currentWidth in
+                if currentWidth > 0.5 {
+                    SearchResultsPanel(tab: tab, isDark: isDark)
+                        .frame(width: currentWidth, alignment: .leading)
+                        .clipped()
+                }
             }
+            .animation(AppAnimation.reduceMotion ? nil : AppAnimation.sidebarToggle, value: tab.isSearchVisible)
         }
-        .animation(AppAnimation.panel, value: tab.isSearchVisible)
         .animation(AppAnimation.panel, value: tab.isPageOverviewVisible)
         .animation(AppAnimation.panel, value: tab.splitMode)
         .background(store.resolvedPDFTheme(isDark: isDark).documentBackgroundColor(isDarkUI: isDark))
-        .sheet(isPresented: $tab.isDocumentInfoPresented) {
+        .sheet(isPresented: Binding(
+            get: { isActiveTab && tab.isDocumentInfoPresented },
+            set: { tab.isDocumentInfoPresented = $0 }
+        )) {
             DocumentInfoSheetView(store: store, tab: tab)
         }
-        .task(id: tab.documentID) {
+        .task(id: isActiveTab ? tab.documentID : nil) {
             // Restoring background tabs must not compete with the first visible scan for CPU and OCR.
+            guard isActiveTab else { return }
             tab.scanPagesIfNeeded()
         }
     }
@@ -93,7 +102,7 @@ public struct PDFReaderView: View {
                     case .comparison:
                         secondarySplitPane(width: sideBySide ? length : size.width)
                     case .divider:
-                        ReaderResizeHandle(axis: sideBySide ? .horizontal : .vertical, length: first) { length, ended in
+                        ReaderResizeHandle(axis: sideBySide ? .horizontal : .vertical, length: first, isActive: isActiveTab) { length, ended in
                             if ended {
                                 let newLength = bounded(length)
                                 if usable > 0, abs(newLength - saved) > 0.5 {
@@ -124,6 +133,7 @@ public struct PDFReaderView: View {
     private var primaryCanvasPane: some View {
         PDFReaderCanvasView(
             pdfDocument: tab.pdfDocument,
+            isActiveTab: isActiveTab,
             currentPageIndex: $tab.currentPageIndex,
             zoomScale: $tab.zoomScale,
             layoutMode: tab.layoutMode,
@@ -148,7 +158,8 @@ public struct PDFReaderView: View {
             layoutToken: tab.clearMarginsLayoutToken,
             readingSpot: tab.readingSpotBeforeCropChange,
             initialReadingSpot: tab.readingSpot,
-            isInteractive: tab.splitMode == .disabled || !tab.isPageOverviewVisible,
+            handlesUnfocusedArrowKeys: isActiveTab,
+            isInteractive: isActiveTab && (tab.splitMode == .disabled || !tab.isPageOverviewVisible),
             onPaneActivation: tab.splitMode == .disabled ? nil : { tab.activatePane(isSecondary: false) },
             onManualZoom: { tab.syncManualZoom($0, fromSecondaryPane: false) },
             onAutoScalesChange: { autoScales in
@@ -210,10 +221,14 @@ public struct PDFReaderView: View {
             }
         )
         .overlay(alignment: .bottomLeading) {
-            JumpBackBanner(store: store, tab: tab)
+            if isActiveTab {
+                JumpBackBanner(store: store, tab: tab)
+            }
         }
         .overlay(alignment: .bottomTrailing) {
-            PageIndicatorOverlay(store: store, tab: tab)
+            if isActiveTab {
+                PageIndicatorOverlay(store: store, tab: tab)
+            }
         }
         .overlay { paneFocusIndicator(isSecondary: false) }
         .onChange(of: tab.currentPageIndex) { _, newPage in
@@ -240,6 +255,7 @@ public struct PDFReaderView: View {
                 let secondaryDocID = tab.secondaryDocumentURL.map { DocumentID(url: $0) }
                 PDFReaderCanvasView(
                     pdfDocument: secDoc,
+                    isActiveTab: isActiveTab,
                     currentPageIndex: Binding(
                         get: { tab.secondaryPageIndex },
                         set: { newIdx in
@@ -273,7 +289,7 @@ public struct PDFReaderView: View {
                     readingSpot: tab.secondaryReadingSpotBeforeCropChange,
                     initialReadingSpot: tab.secondaryReadingSpot,
                     handlesUnfocusedArrowKeys: false,
-                    isInteractive: !tab.isPageOverviewVisible,
+                    isInteractive: isActiveTab && !tab.isPageOverviewVisible,
                     onPaneActivation: { tab.activatePane(isSecondary: true) },
                     onManualZoom: { tab.syncManualZoom($0, fromSecondaryPane: true) },
                     onAutoScalesChange: { autoScales in

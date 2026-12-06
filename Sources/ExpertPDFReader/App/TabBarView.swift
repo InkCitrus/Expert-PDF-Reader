@@ -103,11 +103,8 @@ struct TabBarView: View {
     @State private var draggingTabID: UUID?
     @State private var draggingGroupID: UUID?
     @State private var dragFeedback = TabDragFeedback()
-    @Namespace private var tabSelectionNamespace
 
     private static let allTabsButtonWidth: CGFloat = 30
-    private static let layoutToggleButtonWidth: CGFloat = 30
-    private static let shortcutsHelpButtonWidth: CGFloat = 34
     private static let minimumTabWidth: CGFloat = 168
     private static let maximumTabWidth: CGFloat = 340
     private static let maximumGroupWidth: CGFloat = 180
@@ -126,7 +123,7 @@ struct TabBarView: View {
             if isSidebar { sidebarTabs }
             else { topTabs }
         }
-        .background(TabStripAnchor(session: session, axis: isSidebar ? .vertical : .horizontal))
+        .background(TabStripAnchor(session: session, axis: isSidebar ? .vertical : .horizontal, isActive: isSidebar == store.tabsInSidebar))
         .background((isSidebar
                      ? AppPalette.sidebarTabsBackground(isDark).opacity(1.0 - drawerReveal * (isDark ? 0.22 : 0.16))
                      : AppPalette.tabStripBackground(isDark)),
@@ -318,8 +315,6 @@ struct TabBarView: View {
             ).width) + 50)
             let trailingControlsWidth = openWidth
                 + (showsAllTabsMenu ? Self.allTabsButtonWidth : 0)
-                + Self.layoutToggleButtonWidth
-                + Self.shortcutsHelpButtonWidth
             let available = max(
                 0,
                 proxy.size.width - trailingControlsWidth - Self.reservedTrailingWidth - 1
@@ -349,7 +344,7 @@ struct TabBarView: View {
                 HStack(spacing: 0) {
                     tabSeparator
                         .opacity(hideLeading ? 0 : 1)
-                        .animation(AppAnimation.micro, value: hideLeading)
+                        .animation(AppAnimation.tabSelection, value: hideLeading)
 
                     scrollingTabs(.horizontal, isScrollEnabled: needsScrolling) {
                         documentTabsRow(documentTabs, entries: entries, tabWidth: tabWidth,
@@ -383,22 +378,12 @@ struct TabBarView: View {
 
                     Spacer(minLength: Self.reservedTrailingWidth)
                         .background(WindowDragArea())
-
-                    TitlebarTabLayoutButton(tabsInSidebar: false, isDark: isDark, width: Self.layoutToggleButtonWidth) {
-                        withAnimation(AppAnimation.reduceMotion ? nil : AppAnimation.panel) {
-                            store.tabsInSidebar = true
-                        }
-                    }
-                    TitlebarShortcutsButton(isDark: isDark, width: Self.shortcutsHelpButtonWidth) {
-                        store.activateWindowSession(session.id)
-                        store.presentShortcutsSheet(in: session.id)
-                    }
                 }
                 .frame(width: max(0, proxy.size.width - (1 + stripSlotWidth)), height: proxy.size.height)
                 .background(AppPalette.tabStripBackground(isDark))
                 .padding(.leading, 1 + stripSlotWidth)
                 .animation(AppAnimation.tabGroup, value: layoutAnimationState)
-                .animation(AppAnimation.snappy, value: showsAllTabsMenu)
+                .animation(AppAnimation.tabGroup, value: showsAllTabsMenu)
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
         }
@@ -488,8 +473,6 @@ struct TabBarView: View {
             }
         }
         .animation(AppAnimation.tabGroup, value: layoutAnimationState)
-        .animation(draggingTabID == nil && session.tabDragPreview == nil ? AppAnimation.snappy : nil,
-                   value: session.selectedTabID)
     }
 
     private func topDocumentTab(
@@ -503,7 +486,7 @@ struct TabBarView: View {
             tabItem(state, count: count).frame(width: tabWidth)
             tabSeparator
                 .opacity(hideTrailing ? 0 : 1)
-                .animation(AppAnimation.micro, value: hideTrailing)
+                .animation(AppAnimation.tabSelection, value: hideTrailing)
         }
         .overlay(alignment: .bottom) {
             ZStack(alignment: .bottom) {
@@ -522,7 +505,7 @@ struct TabBarView: View {
                     }
                 }
             }
-            .animation(AppAnimation.snappy, value: session.selectedTabID == state.id)
+            .animation(AppAnimation.tabSelection, value: session.selectedTabID == state.id)
         }
         .id(state.id)
         .transition(topTabDrawerTransition)
@@ -543,8 +526,6 @@ struct TabBarView: View {
             isSidebar: isSidebar,
             isCollapsed: isCollapsed,
             sidebarRowWidth: sidebarRowWidth,
-            selectionNamespace: (!isSidebar && draggingTabID == nil && session.tabDragPreview == nil && !AppAnimation.reduceMotion)
-                ? tabSelectionNamespace : nil,
             onHoverChanged: { hovering in
                 hoveredTabID = hovering ? state.id : (hoveredTabID == state.id ? nil : hoveredTabID)
             },
@@ -723,9 +704,7 @@ struct TabBarView: View {
                     isChecked: session.selectedTabID == tab.id
                 ) {
                     store.activateWindowSession(session.id)
-                    withAnimation(AppAnimation.tab) {
-                        session.selectedTabID = tab.id
-                    }
+                    session.selectedTabID = tab.id
                 }
             )
         }
@@ -761,7 +740,6 @@ struct DocumentTabItemView: View {
     let isSidebar: Bool
     var isCollapsed = false
     var sidebarRowWidth: CGFloat?
-    var selectionNamespace: Namespace.ID? = nil
     let onHoverChanged: (Bool) -> Void
     let onDragChanged: (TabDragLocation) -> Void
     let onDragEnded: (TabDragLocation?) -> Void
@@ -873,24 +851,33 @@ struct DocumentTabItemView: View {
                     shadowY: isSelected ? 1 : 0,
                     verticalInset: 2
                 )
-                    .animation(AppAnimation.micro, value: isSelected)
+                    .animation(AppAnimation.tabSelection, value: isSelected)
                     .animation(AppAnimation.micro, value: isHovered)
             } else if session.displayedTabGroup(containing: state.id) != nil {
                 TabContour()
                     .fill(isSelected || isHovered ? highlight : Color.clear)
                     .animation(AppAnimation.micro, value: isHovered)
-                    .animation(AppAnimation.snappy, value: isSelected)
+                    .animation(AppAnimation.tabSelection, value: isSelected)
             } else {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(isHovered && !isSelected ? AppPalette.tabHoverBackground(isDark) : Color.clear)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 5)
-                        .animation(AppAnimation.micro, value: isHovered)
-                    if isSelected {
-                        activeOrdinaryTabPill
+                let pillShape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+                pillShape
+                    .fill(isSelected || isHovered ? highlight : Color.clear)
+                    .overlay {
+                        pillShape.strokeBorder(
+                            isSelected ? AppPalette.tabSelectedBorder(isDark) : Color.clear,
+                            lineWidth: 0.5
+                        )
                     }
-                }
+                    .shadow(
+                        color: isSelected ? Color.black.opacity(isDark ? 0.26 : 0.08) : Color.clear,
+                        radius: isSelected ? 2 : 0,
+                        x: 0,
+                        y: isSelected ? 1 : 0
+                    )
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 5)
+                    .animation(AppAnimation.tabSelection, value: isSelected)
+                    .animation(AppAnimation.micro, value: isHovered)
             }
         }
         .opacity(isDragging ? (session.tabDragPreview?.tab.id == state.id ? 0 : 0.3) : 1)
@@ -974,24 +961,6 @@ struct DocumentTabItemView: View {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(state.documentID.url.path, forType: .string)
             }
-        }
-    }
-
-    @ViewBuilder
-    private var activeOrdinaryTabPill: some View {
-        let pillShape = RoundedRectangle(cornerRadius: 7, style: .continuous)
-        let pill = pillShape
-            .fill(AppPalette.tabSelectedBackground(isDark))
-            .overlay {
-                pillShape.strokeBorder(AppPalette.tabSelectedBorder(isDark), lineWidth: 0.5)
-            }
-            .shadow(color: Color.black.opacity(isDark ? 0.26 : 0.08), radius: 2, x: 0, y: 1)
-            .padding(.horizontal, 4)
-            .padding(.vertical, 5)
-        if let selectionNamespace {
-            pill.matchedGeometryEffect(id: "activeTopTab", in: selectionNamespace)
-        } else {
-            pill
         }
     }
 

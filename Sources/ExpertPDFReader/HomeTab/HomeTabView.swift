@@ -14,8 +14,12 @@ public struct HomeTabRootView: View {
     @State private var isDropTargeted = false
     @State private var librarySearchText: String = ""
     @State private var librarySortOrder: LibrarySortOrder = .recent
+    @State private var isSortHovered = false
     @State private var sortAnchor = NSViewAnchor()
+    @FocusState private var isSearchFocused: Bool
+    @Namespace private var viewModeNamespace
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appAccentColor) private var accent
     private var isDark: Bool { colorScheme == .dark }
 
     private enum LibraryViewMode: String, CaseIterable, Identifiable {
@@ -113,23 +117,23 @@ public struct HomeTabRootView: View {
 
     private var pageContent: some View {
         ScrollView(.vertical, showsIndicators: true) {
-            VStack(alignment: .leading, spacing: 32) {
+            VStack(alignment: .leading, spacing: 28) {
                 switch isStandaloneSplitPane ? .home : session.homeCurrentPage {
                 case .home:
                     homePageSections
-                        .transition(.opacity.combined(with: .offset(y: 6)))
+                        .transition(.opacity)
                 case .recents:
                     recentsFullPage
-                        .transition(.opacity.combined(with: .offset(y: 6)))
+                        .transition(.opacity)
                 case .favorites:
                     favoritesFullPage
-                        .transition(.opacity.combined(with: .offset(y: 6)))
+                        .transition(.opacity)
                 }
             }
-            .animation(AppAnimation.panel, value: session.homeCurrentPage)
+            .animation(AppAnimation.sidebarSwitch, value: session.homeCurrentPage)
             .frame(maxWidth: Self.maxColumnWidth, alignment: .leading)
             .padding(.horizontal, isStandaloneSplitPane ? 24 : Self.minimumGutter)
-            .padding(.top, isStandaloneSplitPane ? 22 : 34)
+            .padding(.top, isStandaloneSplitPane ? 20 : 28)
             .padding(.bottom, 40)
             .frame(maxWidth: .infinity)
         }
@@ -138,7 +142,7 @@ public struct HomeTabRootView: View {
     // MARK: - Home Page Sections
 
     private var homePageSections: some View {
-        VStack(alignment: .leading, spacing: 30) {
+        VStack(alignment: .leading, spacing: 26) {
             pageTitle(
                 isStandaloneSplitPane ? L10n.tr("选择对比文档", "Select Document to Compare") : L10n.tr("主页", "Home"),
                 subtitle: isStandaloneSplitPane ? L10n.tr("点击任一文档，或将 PDF 拖放到下方，在分屏中打开", "Click any document or drag a PDF below to open in split view") : nil
@@ -154,7 +158,7 @@ public struct HomeTabRootView: View {
                 items: store.recentDocuments,
                 actions: isStandaloneSplitPane ? [] : [
                     HomeSectionAction(title: L10n.tr("查看全部", "See All"), trailingIcon: "chevron.right") {
-                        withAnimation(AppAnimation.panel) {
+                        withAnimation(AppAnimation.sidebarSwitch) {
                             session.homeCurrentPage = .recents
                         }
                     }
@@ -170,7 +174,7 @@ public struct HomeTabRootView: View {
                 items: store.favoriteDocuments,
                 actions: isStandaloneSplitPane ? [] : [
                     HomeSectionAction(title: L10n.tr("查看全部", "See All"), trailingIcon: "chevron.right") {
-                        withAnimation(AppAnimation.panel) {
+                        withAnimation(AppAnimation.sidebarSwitch) {
                             session.homeCurrentPage = .favorites
                         }
                     }
@@ -200,11 +204,11 @@ public struct HomeTabRootView: View {
             if items.isEmpty {
                 HStack(spacing: 12) {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.045))
-                        .frame(width: 32, height: 32)
+                        .fill(AppPalette.sidebarRowSelected(isDark))
+                        .frame(width: 30, height: 30)
                         .overlay(
                             Image(systemName: emptyIcon)
-                                .font(.system(size: 13.5, weight: .medium))
+                                .font(.system(size: 13, weight: .medium))
                                 .foregroundColor(AppPalette.labelTertiary(isDark))
                         )
                     Text(emptyText)
@@ -213,14 +217,14 @@ public struct HomeTabRootView: View {
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 14)
-                .padding(.vertical, 12)
+                .padding(.vertical, 11)
                 .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(isDark ? Color(hex: 0x1D1E22) : Color(hex: 0xF7F8FA))
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(AppPalette.homeCardBackground(isDark))
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.055), lineWidth: 0.75)
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(AppPalette.sidebarRowSelectedBorder(isDark), lineWidth: 0.5)
                 )
             } else {
                 documentsGrid(Array(items.prefix(Self.homeSectionItemLimit)), allowsRemoval: allowsRemoval)
@@ -234,7 +238,7 @@ public struct HomeTabRootView: View {
 
     private var recentsFullPage: some View {
         let filtered = filteredAndSortedDocuments(from: store.recentDocuments)
-        return VStack(alignment: .leading, spacing: 22) {
+        return VStack(alignment: .leading, spacing: 20) {
             libraryHeaderRow(
                 title: L10n.tr("最近打开", "Recents"),
                 count: store.recentDocuments.count,
@@ -266,12 +270,12 @@ public struct HomeTabRootView: View {
 
     private var favoritesFullPage: some View {
         let filtered = filteredAndSortedDocuments(from: store.favoriteDocuments)
-        return VStack(alignment: .leading, spacing: 22) {
+        return VStack(alignment: .leading, spacing: 20) {
             libraryHeaderRow(
                 title: L10n.tr("收藏夹", "Favorites"),
                 count: store.favoriteDocuments.count,
                 showsControls: !store.favoriteDocuments.isEmpty,
-                destructiveTitle: L10n.tr("清空收藏夹", "Clear Favorites"),
+                destructiveTitle: L10n.tr("清除全部", "Clear All"),
                 onDestructive: { store.confirmClearFavorites(in: session.id) }
             )
 
@@ -283,7 +287,7 @@ public struct HomeTabRootView: View {
                     actionTitle: L10n.tr("返回主页", "Back to Home"),
                     isDark: isDark,
                     action: {
-                        withAnimation(AppAnimation.panel) {
+                        withAnimation(AppAnimation.sidebarSwitch) {
                             session.homeCurrentPage = .home
                         }
                     }
@@ -310,33 +314,35 @@ public struct HomeTabRootView: View {
                 HomeSubtleActionButton(
                     title: L10n.tr("主页", "Home"),
                     leadingIcon: "chevron.backward",
+                    isGhost: true,
+                    height: 28,
                     isDark: isDark
                 ) {
-                    withAnimation(AppAnimation.snappy) {
+                    withAnimation(AppAnimation.sidebarSwitch) {
                         session.homeCurrentPage = .home
                     }
                 }
             }
 
-            HStack(alignment: .firstTextBaseline, spacing: 9) {
+            HStack(alignment: .center, spacing: 9) {
                 pageTitle(title)
                 if count > 0 {
                     Text("\(count)")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 11.5, weight: .semibold))
                         .monospacedDigit()
                         .foregroundColor(AppPalette.labelTertiary(isDark))
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
                         .background(
                             Capsule(style: .continuous)
-                                .fill(isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.055))
+                                .fill(AppPalette.sidebarRowSelected(isDark))
                         )
                 }
             }
         }
         .fixedSize(horizontal: true, vertical: false)
 
-        return Group {
+        return VStack(alignment: .leading, spacing: 14) {
             if showsControls {
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .center, spacing: 14) {
@@ -353,6 +359,10 @@ public struct HomeTabRootView: View {
             } else {
                 titleBadge
             }
+
+            Rectangle()
+                .fill(AppPalette.panelSeparator(isDark).opacity(0.8))
+                .frame(height: 1)
         }
     }
 
@@ -373,68 +383,83 @@ public struct HomeTabRootView: View {
     }
 
     private var controlSurfaceFill: Color {
-        isDark ? Color(hex: 0x222327) : Color(hex: 0xF4F5F7)
+        AppPalette.toolbarControlFill(isDark).opacity(isDark ? 0.65 : 0.62)
+    }
+
+    private var controlSurfaceHoverFill: Color {
+        AppPalette.toolbarControlFill(isDark).opacity(isDark ? 0.92 : 0.92)
     }
 
     private var controlSurfaceBorder: Color {
-        isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.08)
+        AppPalette.sidebarRowSelectedBorder(isDark)
     }
 
     private func libraryToolbar(destructiveTitle: String, onDestructive: @escaping () -> Void) -> some View {
         HStack(spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundColor(AppPalette.labelTertiary(isDark))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(isSearchFocused ? accent : AppPalette.labelTertiary(isDark))
                 TextField(L10n.tr("搜索文档…", "Filter documents…"), text: $librarySearchText)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
                     .foregroundColor(AppPalette.labelPrimary(isDark))
+                    .tint(accent)
+                    .focused($isSearchFocused)
                 if !librarySearchText.isEmpty {
                     Button {
                         librarySearchText = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 11))
-                            .foregroundColor(AppPalette.labelQuaternary(isDark))
+                            .foregroundColor(AppPalette.labelTertiary(isDark))
                     }
                     .buttonStyle(.plain)
+                    .transition(.opacity)
                 }
             }
             .padding(.horizontal, 9)
-            .frame(minWidth: 140, idealWidth: 180, maxWidth: 204, minHeight: 30, maxHeight: 30)
+            .frame(minWidth: 140, idealWidth: 176, maxWidth: 200, minHeight: 28, maxHeight: 28)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(controlSurfaceFill)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(isSearchFocused ? AppPalette.sheetCardBackground(isDark) : controlSurfaceFill)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(controlSurfaceBorder, lineWidth: 1)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(
+                        isSearchFocused ? accent.opacity(0.65) : controlSurfaceBorder,
+                        lineWidth: isSearchFocused ? 1.25 : 0.5
+                    )
             )
+            .animation(AppAnimation.micro, value: isSearchFocused)
+            .animation(AppAnimation.micro, value: librarySearchText.isEmpty)
 
-            // View Mode Switch (Grid / List)
+            // View Mode Switch (Grid / List — matching PanelSegmentedControl)
             HStack(spacing: 2) {
                 ForEach(LibraryViewMode.allCases) { mode in
                     let isSelected = (libraryViewMode == mode)
                     Button {
-                        withAnimation(AppAnimation.snappy) {
+                        withAnimation(AppAnimation.sidebarSwitch) {
                             libraryViewModeRaw = mode.rawValue
                         }
                     } label: {
                         Image(systemName: mode.iconName)
                             .font(.system(size: 11.5, weight: .medium))
-                            .foregroundColor(isSelected ? AppPalette.labelPrimary(isDark) : AppPalette.labelTertiary(isDark))
-                            .frame(width: 26, height: 24)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(isSelected ? AppPalette.segmentedThumb(isDark) : Color.clear)
-                                    .shadow(
-                                        color: isSelected ? Color.black.opacity(isDark ? 0.30 : 0.08) : .clear,
-                                        radius: 1.5,
-                                        x: 0,
-                                        y: 0.5
-                                    )
-                            )
+                            .foregroundColor(isSelected ? accent : AppPalette.labelSecondary(isDark))
+                            .frame(width: 26, height: 23)
+                            .background {
+                                if isSelected {
+                                    RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                                        .fill(AppPalette.segmentedThumb(isDark))
+                                        .shadow(
+                                            color: Color.black.opacity(isDark ? 0.35 : 0.10),
+                                            radius: 1.5,
+                                            x: 0,
+                                            y: 0.5
+                                        )
+                                        .matchedGeometryEffect(id: "libraryViewModeThumb", in: viewModeNamespace)
+                                }
+                            }
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -444,14 +469,10 @@ public struct HomeTabRootView: View {
                 }
             }
             .padding(2.5)
-            .frame(height: 30)
+            .frame(height: 28)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(controlSurfaceFill)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(controlSurfaceBorder, lineWidth: 1)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(AppPalette.segmentedTrack(isDark))
             )
             .fixedSize(horizontal: true, vertical: false)
 
@@ -459,7 +480,7 @@ public struct HomeTabRootView: View {
             Button {
                 let items = LibrarySortOrder.allCases.map { order in
                     NativeMenuItem.action(order.title, isChecked: librarySortOrder == order) {
-                        withAnimation(AppAnimation.snappy) {
+                        withAnimation(AppAnimation.sidebarSwitch) {
                             librarySortOrder = order
                         }
                     }
@@ -478,27 +499,34 @@ public struct HomeTabRootView: View {
                         .foregroundColor(AppPalette.labelTertiary(isDark))
                 }
                 .foregroundColor(AppPalette.labelPrimary(isDark))
-                .padding(.horizontal, 10)
-                .frame(height: 30)
+                .padding(.horizontal, 9)
+                .frame(height: 28)
                 .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(controlSurfaceFill)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(isSortHovered ? controlSurfaceHoverFill : controlSurfaceFill)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(controlSurfaceBorder, lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(controlSurfaceBorder, lineWidth: 0.5)
                 )
-                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .animation(AppAnimation.micro, value: isSortHovered)
             }
             .buttonStyle(TactilePressButtonStyle())
             .fixedSize(horizontal: true, vertical: false)
+            .onHover { isSortHovered = $0 }
             .background(ViewAnchorRepresentable(anchor: sortAnchor).allowsHitTesting(false))
+
+            Rectangle()
+                .fill(AppPalette.panelSeparator(isDark))
+                .frame(width: 1, height: 14)
 
             HomeSubtleActionButton(
                 title: destructiveTitle,
                 leadingIcon: "trash",
                 isDestructive: true,
-                height: 30,
+                isGhost: true,
+                height: 28,
                 isDark: isDark,
                 action: onDestructive
             )
@@ -521,9 +549,10 @@ public struct HomeTabRootView: View {
     // MARK: - Shared Pieces
 
     private func pageTitle(_ title: String, subtitle: String? = nil) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
             Text(title)
-                .font(.system(size: isStandaloneSplitPane ? 22 : 28, weight: .bold))
+                .font(.system(size: isStandaloneSplitPane ? 22 : 26, weight: .bold))
+                .tracking(-0.35)
                 .foregroundColor(AppPalette.labelPrimary(isDark))
             if let subtitle {
                 Text(subtitle)
@@ -572,21 +601,21 @@ public struct HomeTabRootView: View {
                 )
                 if index < items.count - 1 {
                     Rectangle()
-                        .fill(AppPalette.panelSeparator(isDark))
+                        .fill(AppPalette.sheetCardDivider(isDark))
                         .frame(height: 1)
                         .padding(.leading, 56)
                 }
             }
         }
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(isDark ? Color(hex: 0x1D1E22) : Color(hex: 0xFAFBFD))
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(AppPalette.sheetCardBackground(isDark))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.065), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(AppPalette.sheetCardBorder(isDark), lineWidth: 0.5)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
     }
 
     private func openFilePicker() {
@@ -681,7 +710,7 @@ struct HomeTabSidebarView: View {
             ForEach(HomeTabPage.allCases) { page in
                 let isSelected = (session.homeCurrentPage == page)
                 Button {
-                    withAnimation(AppAnimation.snappy) {
+                    withAnimation(AppAnimation.sidebarSwitch) {
                         session.homeCurrentPage = page
                     }
                 } label: {
@@ -813,14 +842,24 @@ struct HomeSidebarRowLabel: View {
             if isSelected, let selectionNamespace {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(AppPalette.homeSidebarSelection(isDark))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(AppPalette.sidebarRowSelectedBorder(isDark), lineWidth: 0.5)
+                    )
                     .matchedGeometryEffect(id: "homeSidebarSelection", in: selectionNamespace)
             } else {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(
                         isSelected
                             ? AppPalette.homeSidebarSelection(isDark)
-                            : (isHovered ? AppPalette.homeSidebarSelection(isDark).opacity(0.55) : Color.clear)
+                            : (isHovered ? AppPalette.sidebarRowHover(isDark) : Color.clear)
                     )
+                    .overlay {
+                        if isSelected {
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(AppPalette.sidebarRowSelectedBorder(isDark), lineWidth: 0.5)
+                        }
+                    }
             }
         }
         .contentShape(Rectangle())
@@ -848,31 +887,33 @@ struct HomeSectionHeader: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 7) {
+            HStack(alignment: .center, spacing: 7) {
                 Text(title)
-                    .font(.system(size: 17, weight: .bold))
+                    .font(.system(size: 16, weight: .semibold))
+                    .tracking(-0.2)
                     .foregroundColor(AppPalette.labelPrimary(isDark))
                 if count > 0 {
                     Text("\(count)")
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                         .monospacedDigit()
                         .foregroundColor(AppPalette.labelTertiary(isDark))
                         .padding(.horizontal, 6.5)
                         .padding(.vertical, 1.5)
                         .background(
                             Capsule(style: .continuous)
-                                .fill(isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.055))
+                                .fill(AppPalette.sidebarRowSelected(isDark))
                         )
                 }
             }
             Spacer()
-            HStack(spacing: 6) {
+            HStack(spacing: 4) {
                 ForEach(actions) { item in
                     HomeSubtleActionButton(
                         title: item.title,
                         leadingIcon: item.leadingIcon,
                         trailingIcon: item.trailingIcon,
                         isDestructive: item.isDestructive,
+                        isGhost: true,
                         isDark: isDark,
                         action: item.action
                     )
@@ -887,6 +928,7 @@ struct HomeSubtleActionButton: View {
     var leadingIcon: String? = nil
     var trailingIcon: String? = nil
     var isDestructive: Bool = false
+    var isGhost: Bool = false
     var height: CGFloat = 26
     let isDark: Bool
     let action: () -> Void
@@ -898,19 +940,27 @@ struct HomeSubtleActionButton: View {
             return AppPalette.systemRed.opacity(isDark ? 0.14 : 0.08)
         }
         if isHovered {
-            return isDark ? Color(hex: 0x2B2C32) : Color(hex: 0xECEEF2)
+            return isGhost
+                ? AppPalette.sidebarRowHover(isDark)
+                : AppPalette.toolbarControlFill(isDark)
         }
-        return isDark ? Color(hex: 0x222327) : Color(hex: 0xF4F5F7)
+        return isGhost
+            ? Color.clear
+            : AppPalette.toolbarControlFill(isDark).opacity(isDark ? 0.65 : 0.62)
     }
 
     private var borderColor: Color {
         if isHovered && isDestructive {
-            return AppPalette.systemRed.opacity(isDark ? 0.40 : 0.25)
+            return AppPalette.systemRed.opacity(isDark ? 0.36 : 0.24)
         }
-        return isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.08)
+        if isGhost {
+            return isHovered ? AppPalette.sidebarRowSelectedBorder(isDark) : Color.clear
+        }
+        return AppPalette.sidebarRowSelectedBorder(isDark)
     }
 
     var body: some View {
+        let radius: CGFloat = height >= 28 ? 7 : 6
         Button(action: action) {
             HStack(spacing: 4.5) {
                 if let leadingIcon {
@@ -930,17 +980,17 @@ struct HomeSubtleActionButton: View {
                     ? (isDestructive ? AppPalette.systemRed : AppPalette.labelPrimary(isDark))
                     : AppPalette.labelSecondary(isDark)
             )
-            .padding(.horizontal, 10)
+            .padding(.horizontal, isGhost ? 8 : 10)
             .frame(height: height)
             .background(
-                RoundedRectangle(cornerRadius: height >= 28 ? 8 : 7, style: .continuous)
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .fill(fillColor)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: height >= 28 ? 8 : 7, style: .continuous)
-                    .strokeBorder(borderColor, lineWidth: 1)
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(borderColor, lineWidth: 0.5)
             )
-            .contentShape(RoundedRectangle(cornerRadius: height >= 28 ? 8 : 7, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
             .animation(AppAnimation.micro, value: isHovered)
         }
         .buttonStyle(TactilePressButtonStyle())
@@ -959,13 +1009,17 @@ struct HomePrimaryButton: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: 12.5, weight: .semibold))
                 .foregroundColor(.white)
-                .padding(.horizontal, 18)
-                .frame(height: 30)
-                .background(Capsule().fill(accent.opacity(isHovered ? 0.88 : 1)))
+                .padding(.horizontal, 14)
+                .frame(height: 28)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(accent.opacity(isHovered ? 0.88 : 1))
+                        .shadow(color: accent.opacity(isHovered ? 0.28 : 0.16), radius: 3, x: 0, y: 1)
+                )
                 .animation(AppAnimation.micro, value: isHovered)
-                .contentShape(Capsule())
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(TactilePressButtonStyle())
         .fixedSize(horizontal: true, vertical: false)
@@ -983,99 +1037,86 @@ struct HomeDropAreaCard: View {
     @Environment(\.appAccentColor) private var accent
     @State private var isHovered = false
 
+    private var iconBadge: some View {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(accent.opacity(isHovered ? (isDark ? 0.22 : 0.14) : (isDark ? 0.15 : 0.09)))
+            .frame(width: 40, height: 40)
+            .overlay(
+                Image(systemName: "doc.badge.plus")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundColor(accent)
+            )
+            .scaleEffect(isHovered && !AppAnimation.reduceMotion ? 1.03 : 1.0)
+            .accessibilityHidden(true)
+    }
+
     private var cardBackground: some View {
-        let surface = isDark
-            ? Color.white.opacity(isHovered ? 0.055 : 0.03)
-            : Color(hex: isHovered ? 0xEEF2FA : 0xF5F7FA)
+        let surface = isHovered
+            ? (isDark ? accent.opacity(0.08) : accent.opacity(0.045))
+            : AppPalette.homeCardBackground(isDark)
         let strokeColor = isHovered
-            ? accent.opacity(0.65)
-            : (isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.12))
-        return RoundedRectangle(cornerRadius: 14, style: .continuous)
+            ? accent.opacity(0.60)
+            : (isDark ? Color.white.opacity(0.13) : Color.black.opacity(0.12))
+        return RoundedRectangle(cornerRadius: 12, style: .continuous)
             .fill(surface)
             .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(
                         strokeColor,
-                        style: StrokeStyle(lineWidth: 1.5, dash: [7, 5])
+                        style: StrokeStyle(lineWidth: 1, dash: [6, 4])
                     )
             )
     }
 
     var body: some View {
-        VStack(spacing: 11) {
-            PDFStackIllustration(isDark: isDark)
-                .frame(width: 100, height: 58)
-                .scaleEffect(isHovered ? 1.04 : 1.0)
-                .offset(y: isHovered ? -2 : 0)
-                .accessibilityHidden(true)
-
-            HomePrimaryButton(title: L10n.tr("打开文件", "Open File"), action: onOpenFilePicker)
-                .accessibilityHidden(true)
-
+        let copy = VStack(alignment: .leading, spacing: 2) {
+            Text(L10n.tr("打开 PDF 文档", "Open PDF Document"))
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundColor(AppPalette.labelPrimary(isDark))
+                .lineLimit(1)
             Text(L10n.tr("或将 PDF 文件拖放到此处", "or drag and drop PDF files here"))
                 .font(.system(size: 12))
                 .foregroundColor(isHovered ? accent : AppPalette.labelSecondary(isDark))
-                .accessibilityHidden(true)
+                .lineLimit(1)
+        }
+        .accessibilityHidden(true)
+
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 14) {
+                iconBadge
+                copy
+                Spacer(minLength: 12)
+                HomePrimaryButton(title: L10n.tr("打开文件…", "Open File…"), action: onOpenFilePicker)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, isCompact ? 13 : 16)
+
+            VStack(spacing: 10) {
+                HStack(spacing: 12) {
+                    iconBadge
+                    copy
+                    Spacer(minLength: 0)
+                }
+                HStack {
+                    HomePrimaryButton(title: L10n.tr("打开文件…", "Open File…"), action: onOpenFilePicker)
+                        .accessibilityHidden(true)
+                    Spacer(minLength: 0)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
         }
         .frame(maxWidth: .infinity)
-        .frame(height: isCompact ? 160 : 176)
         .background(cardBackground)
-        .contentShape(Rectangle())
+        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text(L10n.tr("打开文件", "Open File")))
         .accessibilityAddTraits(.isButton)
         .accessibilityAction(.default, onOpenFilePicker)
-        .animation(AppAnimation.snappy, value: isHovered)
+        .animation(AppAnimation.micro, value: isHovered)
         .onHover { isHovered = $0 }
         .onTapGesture(perform: onOpenFilePicker)
-    }
-}
-
-/// Three fanned pages with a "PDF" label, drawn with shapes.
-struct PDFStackIllustration: View {
-    let isDark: Bool
-
-    @Environment(\.appAccentColor) private var accent
-
-    var body: some View {
-        ZStack {
-            paper(showsLines: true)
-                .rotationEffect(.degrees(-12))
-                .offset(x: -24, y: 4)
-            paper(showsLines: true)
-                .rotationEffect(.degrees(12))
-                .offset(x: 24, y: 4)
-            paper(showsLines: false)
-                .overlay(
-                    Text("PDF")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundColor(accent.opacity(0.8))
-                        .offset(y: 9)
-                )
-        }
-    }
-
-    private func paper(showsLines: Bool) -> some View {
-        RoundedRectangle(cornerRadius: 4, style: .continuous)
-            .fill(isDark ? Color(hex: 0x2C2C30) : Color.white)
-            .frame(width: 42, height: 54)
-            .overlay(
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .stroke(accent.opacity(0.28), lineWidth: 1)
-            )
-            .overlay(alignment: .topLeading) {
-                if showsLines {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(0..<4, id: \.self) { line in
-                            Capsule()
-                                .fill(accent.opacity(0.25))
-                                .frame(width: line == 3 ? 14 : 24, height: 2)
-                        }
-                    }
-                    .padding(8)
-                }
-            }
-            .shadow(color: Color.black.opacity(isDark ? 0.4 : 0.08), radius: 3, x: 0, y: 1)
     }
 }
 
@@ -1132,16 +1173,12 @@ struct DocumentCardView: View {
 
     private var coverPedestal: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(isDark
-                      ? Color(hex: isHovered ? 0x26272C : 0x1F2024)
-                      : Color(hex: isHovered ? 0xECEEF3 : 0xF3F4F7))
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(isHovered ? AppPalette.homeCardHover(isDark) : AppPalette.homeCardBackground(isDark))
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .strokeBorder(
-                    isDark
-                        ? Color.white.opacity(isHovered ? 0.12 : 0.07)
-                        : Color.black.opacity(isHovered ? 0.09 : 0.05),
-                    lineWidth: 1
+                    isHovered ? AppPalette.sheetCardBorder(isDark) : AppPalette.sidebarRowSelectedBorder(isDark),
+                    lineWidth: 0.5
                 )
 
             Image(nsImage: PDFThumbnailCache.shared.themedCover(for: item, theme: pdfTheme))
@@ -1159,13 +1196,13 @@ struct DocumentCardView: View {
                         .fill(Color.white.opacity(isDark ? 0.10 : 0.45))
                         .frame(width: 1.5)
                 }
-                .scaleEffect(isHovered ? 1.025 : 1.0)
-                .offset(y: isHovered ? -2 : 0)
+                .scaleEffect(isHovered && !AppAnimation.reduceMotion ? 1.02 : 1.0)
+                .offset(y: isHovered && !AppAnimation.reduceMotion ? -2 : 0)
                 .shadow(
-                    color: Color.black.opacity(isDark ? 0.50 : (isHovered ? 0.16 : 0.11)),
-                    radius: isHovered ? 9 : 5,
+                    color: Color.black.opacity(isDark ? 0.50 : (isHovered ? 0.16 : 0.10)),
+                    radius: isHovered ? 8 : 5,
                     x: 0,
-                    y: isHovered ? 5 : 2.5
+                    y: isHovered ? 4.5 : 2.5
                 )
         }
         .frame(height: 166)
@@ -1186,7 +1223,7 @@ struct DocumentCardView: View {
                 .frame(height: 3)
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
     }
 
     private var titleLabels: some View {
@@ -1226,8 +1263,8 @@ struct DocumentCardView: View {
         .accessibilityLabel(Text(item.title))
         .accessibilityAddTraits(.isButton)
         .accessibilityAction(.default, onOpen)
-        .animation(AppAnimation.snappy, value: isHovered)
-        .transition(.opacity.combined(with: .scale(scale: 0.94)))
+        .animation(AppAnimation.sidebarSwitch, value: isHovered)
+        .transition(.opacity.combined(with: .scale(scale: 0.96)))
         .onHover { isHovered = $0 }
         .onDisappear { filenamePreview.hide() }
         .onTapGesture(perform: onOpen)

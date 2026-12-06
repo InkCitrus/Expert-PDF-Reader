@@ -245,38 +245,17 @@ struct PDFOutlinePanel: View {
         let closeLabel = store.autoGenerateOutline
             ? L10n.tr("关闭自动识别目录", "Turn Off Auto-Recognize Outline")
             : L10n.tr("关闭", "Close")
-        let background = AppPalette.panelBackground(isDark)
-        let fadeHeight: CGFloat = 8
-        return Button {
-            if store.autoGenerateOutline {
-                store.autoGenerateOutline = false
+        return GeneratedOutlineFooterBar(
+            statusTitle: L10n.tr("自动识别", "Auto-recognized"),
+            closeTooltip: closeLabel,
+            isDark: isDark
+        ) {
+            withAnimation(AppAnimation.snappy) {
+                if store.autoGenerateOutline {
+                    store.autoGenerateOutline = false
+                }
+                clearGeneratedOutline()
             }
-            clearGeneratedOutline()
-        } label: {
-            HStack(spacing: 6) {
-                Text(L10n.tr("自动识别", "Auto-recognized"))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-            }
-            .padding(.vertical, 2)
-        }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
-        .help(closeLabel)
-        .accessibilityLabel(Text(closeLabel))
-        .padding(.horizontal, 10)
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 3)
-        .background(background)
-        .overlay(alignment: .top) {
-            LinearGradient(colors: [background.opacity(0), background], startPoint: .top, endPoint: .bottom)
-                .frame(height: fadeHeight)
-                .offset(y: -fadeHeight)
-                .allowsHitTesting(false)
         }
     }
 
@@ -882,5 +861,61 @@ struct PDFOutlineRowView: View {
         .accessibilityAction(.default, onSelect)
         .onTapGesture(perform: onSelect)
         .onHover { isHovered = $0 }
+    }
+}
+
+private struct GeneratedOutlineFooterBar: View {
+    let statusTitle: String
+    let closeTooltip: String
+    let isDark: Bool
+    let onDismiss: () -> Void
+
+    @State private var isCloseHovered = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Rectangle()
+                .fill(AppPalette.panelSeparator(isDark))
+                .frame(height: 1)
+
+            HStack(spacing: 5) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundColor(AppPalette.labelTertiary(isDark))
+                    .accessibilityHidden(true)
+
+                Text(statusTitle)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(AppPalette.labelTertiary(isDark))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Spacer(minLength: 4)
+
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(
+                            isCloseHovered
+                                ? AppPalette.labelPrimary(isDark)
+                                : AppPalette.labelTertiary(isDark)
+                        )
+                        .frame(width: 24, height: 24)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(isCloseHovered ? AppPalette.sidebarRowHover(isDark) : Color.clear)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .animation(AppAnimation.micro, value: isCloseHovered)
+                }
+                .buttonStyle(TactilePressButtonStyle())
+                .help(closeTooltip)
+                .accessibilityLabel(Text(closeTooltip))
+                .onHover { isCloseHovered = $0 }
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 32)
+        }
+        .background(AppPalette.panelBackground(isDark))
     }
 }

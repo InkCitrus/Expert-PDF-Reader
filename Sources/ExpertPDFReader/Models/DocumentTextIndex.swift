@@ -249,8 +249,9 @@ enum AutomaticOutlineGenerator {
         pattern: #"^\s*((?:\d+\.)*\d+)[、.．:\s]+(.{1,80})$"#
     )
     private static let strictNumberedHeading = try! NSRegularExpression(
-        pattern: #"^\s*([1-9]\d*(?:\.\d+)+[、.．\s]+|[1-9]\d?[、.．]\s+)([\p{L}\p{N}].{1,75})$"#
+        pattern: #"^\s*((?:[1-9][0-9]*|[A-Z])(?:\.[0-9]+)*)([、.．]\s*|\s+)(\p{L}.{1,150})$"#
     )
+    private static let damagedLigature = try! NSRegularExpression(pattern: #"(?<=\p{Latin})["!$](?=\p{Latin})"#)
     private static let chineseHeading = try! NSRegularExpression(
         pattern: #"^\s*(第\s*[一二三四五六七八九十百千万零〇兩两0-9]+\s*[章节節篇部卷])(?:[、.．:\s]+)?(.{0,80})$"#
     )
@@ -361,7 +362,7 @@ enum AutomaticOutlineGenerator {
         }
         guard !Task.isCancelled else { return [] }
         pages.sort { logicalPageOrder($0.index, oddIndexShift: oddIndexShift) < logicalPageOrder($1.index, oddIndexShift: oddIndexShift) }
-        return outlineFromHeadings(pages)
+        return outlineFromHeadings(pages, document: document)
     }
 
     private static func coherentNativeText(for page: PDFPage) -> String? {
@@ -412,30 +413,28 @@ enum AutomaticOutlineGenerator {
             if let attr = page.attributedString, attr.length > 0 {
                 let ns = attr.string as NSString
                 let trimSet = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FFFC}"))
-                var pos = 0
-                while pos < ns.length {
-                    let rawRange = ns.lineRange(for: NSRange(location: pos, length: 0))
-                    pos = NSMaxRange(rawRange)
-                    var start = rawRange.location
-                    var end = NSMaxRange(rawRange)
+                func trimmed(_ range: NSRange) -> NSRange? {
+                    var start = range.location
+                    var end = NSMaxRange(range)
                     while start < end, let scalar = UnicodeScalar(ns.character(at: start)), trimSet.contains(scalar) {
                         start += 1
                     }
                     while end > start, let scalar = UnicodeScalar(ns.character(at: end - 1)), trimSet.contains(scalar) {
                         end -= 1
                     }
-                    guard end > start else { continue }
-                    let trimmedRange = NSRange(location: start, length: end - start)
-                    let text = PDFTextCleanup.normalize(ns.substring(with: trimmedRange))
+                    return end > start ? NSRange(location: start, length: end - start) : nil
+                }
+
+                func makeLine(_ range: NSRange, bounds: CGRect) -> PageLine? {
+                    let text = PDFTextCleanup.normalize(ns.substring(with: range))
                         .trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !text.isEmpty else { continue }
-                    let bounds = includeLineBounds ? (page.selection(for: trimmedRange)?.bounds(for: page) ?? .zero) : .zero
-                    let startFont = attr.attribute(.font, at: trimmedRange.location, effectiveRange: nil) as? NSFont
-                    let endFont = attr.attribute(.font, at: max(trimmedRange.location, NSMaxRange(trimmedRange) - 1), effectiveRange: nil) as? NSFont
+                    guard !text.isEmpty else { return nil }
+                    let startFont = attr.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont
+                    let endFont = attr.attribute(.font, at: NSMaxRange(range) - 1, effectiveRange: nil) as? NSFont
                     let fontSize = startFont?.pointSize ?? 0
                     let endFontSize = endFont?.pointSize ?? fontSize
                     let smallCaps = fontSize > 0 && endFontSize > 0 && (fontSize - endFontSize) >= 1.2
-                    let candidate = PageLine(
+                    return PageLine(
                         text: text,
                         bounds: bounds,
                         fontSize: fontSize,
@@ -444,6 +443,9 @@ enum AutomaticOutlineGenerator {
                         isEndBold: isBoldFont(endFont),
                         isSmallCaps: smallCaps
                     )
+                }
+
+                func appendLine(_ candidate: PageLine) {
                     if let prev = lines.last,
                        prev.hasGeometry, candidate.hasGeometry,
                        abs(prev.bounds.midY - candidate.bounds.midY) <= min(prev.bounds.height, candidate.bounds.height) * 0.45,
@@ -457,6 +459,34 @@ enum AutomaticOutlineGenerator {
                     } else {
                         lines.append(candidate)
                     }
+                }
+
+                var pos = 0
+                while pos < ns.length {
+                    let rawRange = ns.lineRange(for: NSRange(location: pos, length: 0))
+                    pos = NSMaxRange(rawRange)
+                    guard let range = trimmed(rawRange) else { continue }
+                    let selection = includeLineBounds ? page.selection(for: range) : nil
+                    let bounds = selection?.bounds(for: page) ?? .zero
+                    guard let line = makeLine(range, bounds: bounds) else { continue }
+
+                    // PDFKit can splice a running header and a section heading into one attributed-string line.
+                    if let selection, bounds.height > max(line.fontSize, line.endFontSize, 1) * 2.5 {
+                        let fragments = selection.selectionsByLine()
+                        let parts = fragments.count > 1 ? fragments.flatMap { fragment in
+                            (0..<fragment.numberOfTextRanges(on: page)).compactMap { index -> PageLine? in
+                                let fragmentRange = fragment.range(at: index, on: page)
+                                guard fragmentRange.location != NSNotFound,
+                                      let span = trimmed(NSIntersectionRange(range, fragmentRange)) else { return nil }
+                                return makeLine(span, bounds: fragment.bounds(for: page))
+                            }
+                        } : []
+                        if parts.count > 1 {
+                            for part in parts { appendLine(part) }
+                            continue
+                        }
+                    }
+                    appendLine(line)
                 }
             }
             if lines.isEmpty {
@@ -1349,7 +1379,7 @@ enum AutomaticOutlineGenerator {
             && !line.isBold && !line.isSmallCaps && abs(line.fontSize - bodyFontSize) <= 0.6
     }
 
-    private static func outlineFromHeadings(_ pages: [ExtractedPage]) -> [GeneratedOutlineEntry] {
+    private static func outlineFromHeadings(_ pages: [ExtractedPage], document: PDFDocument) -> [GeneratedOutlineEntry] {
         // Compute modal body font size (weighted by character count) and prose column width across sampled lines.
         var bodySizeChars: [CGFloat: Int] = [:]
         for page in pages {
@@ -1401,16 +1431,21 @@ enum AutomaticOutlineGenerator {
         var seenLevel0CanonicalTitles: Set<String> = []
         var seenLevel0Ordinals: Set<String> = []
         var seenChildTitlesInCurrentSection: Set<String> = []
+        var numberedAncestors: [(number: [Substring], level: Int)] = []
+        var explicitChapterOpen = false
         var sawRomanSections = false
         var inReferences = false
 
-        func appendHeading(title: String, page: ExtractedPage, line: PageLine, level: Int, ordinalKey: String? = nil) -> Bool {
+        func appendHeading(title: String, page: ExtractedPage, line: PageLine, level: Int,
+                           ordinalKey: String? = nil, opensChapter: Bool = false) -> Bool {
             let titleKey = canonicalTitleKey(title)
             guard !titleKey.isEmpty else { return false }
             if level == 0 {
                 if !seenLevel0CanonicalTitles.insert(titleKey).inserted { return false }
                 if let ordinalKey, !seenLevel0Ordinals.insert(ordinalKey).inserted { return false }
                 seenChildTitlesInCurrentSection.removeAll()
+                numberedAncestors.removeAll()
+                explicitChapterOpen = opensChapter
             } else {
                 if !seenChildTitlesInCurrentSection.insert(titleKey).inserted { return false }
             }
@@ -1431,9 +1466,10 @@ enum AutomaticOutlineGenerator {
                 let text = line.text
                 defer { idx += 1 }
 
-                guard (2...85).contains(text.count),
-                      !text.contains("…"), !text.contains("……"),
-                      text.range(of: #"[“”\"]"#, options: .regularExpression) == nil else { continue }
+                guard (2...165).contains(text.count), !text.contains("…") else { continue }
+                let range = NSRange(text.startIndex..., in: text)
+                let numberMatch = strictNumberedHeading.firstMatch(in: text, range: range)
+                guard text.count <= 85 || numberMatch != nil else { continue }
 
                 let lineKey = canonicalTitleKey(text.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.decimalDigits)))
                 if marginKeys.contains(lineKey) { continue }
@@ -1450,8 +1486,8 @@ enum AutomaticOutlineGenerator {
                     bodyLineStep: bodyLineStep
                 )
 
-                let range = NSRange(text.startIndex..., in: text)
                 let nextLine = idx + 1 < lines.count ? lines[idx + 1] : nil
+                if numberMatch == nil, text.range(of: #"[“”\"]"#, options: .regularExpression) != nil { continue }
 
                 if let match = chineseHeading.firstMatch(in: text, range: range) {
                     let prefix = Range(match.range(at: 1), in: text).map { String(text[$0]) } ?? text
@@ -1462,7 +1498,8 @@ enum AutomaticOutlineGenerator {
                     let joined = joinedSubtitleIfBare(line: line, tailEmpty: tail.isEmpty, nextLine: nextLine,
                                                       separator: " ", bodyFontSize: bodyFontSize, bodyColumnWidth: bodyColumnWidth)
                     let ordinal = level == 0 ? canonicalTitleKey(prefix) : nil
-                    if appendHeading(title: joined.title, page: page, line: line, level: level, ordinalKey: ordinal),
+                    if appendHeading(title: joined.title, page: page, line: line, level: level,
+                                     ordinalKey: ordinal, opensChapter: level == 0),
                        joined.consumedNext {
                         idx += 1
                     }
@@ -1475,7 +1512,8 @@ enum AutomaticOutlineGenerator {
                     let joined = joinedSubtitleIfBare(line: line, tailEmpty: tail.isEmpty, nextLine: nextLine,
                                                       separator: ": ", bodyFontSize: bodyFontSize, bodyColumnWidth: bodyColumnWidth)
                     let ordinal = level == 0 ? canonicalTitleKey(prefix) : nil
-                    if appendHeading(title: joined.title, page: page, line: line, level: level, ordinalKey: ordinal),
+                    if appendHeading(title: joined.title, page: page, line: line, level: level,
+                                     ordinalKey: ordinal, opensChapter: level == 0),
                        joined.consumedNext {
                         idx += 1
                     }
@@ -1511,38 +1549,72 @@ enum AutomaticOutlineGenerator {
                        consumedWrapped {
                         idx += 1
                     }
-                } else if !sawRomanSections && !inReferences && !midParagraph,
-                          let match = strictNumberedHeading.firstMatch(in: text, range: range),
+                } else if !midParagraph, let match = numberMatch,
                           let numberRange = Range(match.range(at: 1), in: text),
-                          let titleRange = Range(match.range(at: 2), in: text) {
-                    let number = String(text[numberRange]).trimmingCharacters(in: CharacterSet(charactersIn: " .．、"))
-                    let components = number.split(separator: ".").compactMap { Int($0) }
-                    guard !components.isEmpty, components.allSatisfy({ (1...30).contains($0) }) else { continue }
-                    let titlePart = String(text[titleRange]).trimmingCharacters(in: .whitespaces)
-                    let lastScalar = titlePart.unicodeScalars.last
-                    let endsLikeProseWrap = lastScalar == "," || lastScalar == ";" || lastScalar == "-" || lastScalar == ":" || lastScalar == "?" || lastScalar == "？" || lastScalar == "。" || lastScalar == "，" || lastScalar == "；"
-                    let hasSentenceBreak = titlePart.contains("?") || titlePart.contains("？") || titlePart.hasSuffix(".") || titlePart.contains("=")
-                        || titlePart.contains("。") || titlePart.contains("；")
-                        || (titlePart.contains("，") && titlePart.count > 22)
-                        || (titlePart.contains(", ") && titlePart.count > 42)
-                    let hasAlphaOrHan = titlePart.range(of: #"[A-Za-z\p{Han}]"#, options: .regularExpression) != nil
-                    let firstChar = String(titlePart.prefix(1))
-                    let startsWithNumericOrMath = titlePart.first?.isNumber == true
-                        || ["≥", "≤", "=", "<", ">", "+", "-", "/", "×"].contains(firstChar)
-                    guard titlePart.count <= 60, hasAlphaOrHan, !startsWithNumericOrMath,
-                          !endsLikeProseWrap, !hasSentenceBreak else { continue }
-                    let isMultiLevel = number.contains(".")
+                          let separatorRange = Range(match.range(at: 2), in: text),
+                          let titleRange = Range(match.range(at: 3), in: text) {
+                    let number = String(text[numberRange])
+                    let components = number.split(separator: ".")
+                    let isRoot = components.count == 1
+                    let isLettered = number.first?.isLetter == true
+                    let separator = text[separatorRange]
+                    let hasBareNumber = isRoot && separator.allSatisfy(\.isWhitespace)
                     let hasFontInfo = bodyFontSize > 0 && line.fontSize > 0
-                    let isWholeLineBold = line.isBold && line.isEndBold
-                    let isTypographicallyProminent = hasFontInfo && (isWholeLineBold || line.fontSize >= bodyFontSize + 0.8)
-                    let isShortStandaloneLine = line.hasGeometry && bodyColumnWidth > 0
-                        && line.bounds.width < bodyColumnWidth * 0.55
-                        && titlePart.count <= 42
-                    let isSingleNumberHeading = !hasFontInfo || isTypographicallyProminent || isShortStandaloneLine
-                    guard isMultiLevel || isSingleNumberHeading else { continue }
-                    let level = min(3, max(0, number.filter { $0 == "." }.count))
-                    let ordinal = level == 0 ? "num:\(number)" : nil
-                    _ = appendHeading(title: text, page: page, line: line, level: level, ordinalKey: ordinal)
+                    let isProminent = (line.isBold && line.isEndBold)
+                        || (hasFontInfo && min(line.fontSize, line.endFontSize) >= bodyFontSize + 0.8)
+
+                    let parentPath = numberedAncestors.prefix {
+                        $0.number.count < components.count && components.starts(with: $0.number)
+                    }
+                    if isLettered {
+                        // Bare letters can label appendices after the reference list.
+                        guard inReferences, isRoot ? hasBareNumber && isProminent : !parentPath.isEmpty else { continue }
+                    } else {
+                        guard !inReferences, !sawRomanSections else { continue }
+                        guard !isRoot || separator.last?.isWhitespace == true else { continue }
+                        guard !hasBareNumber || isProminent else { continue }
+                        guard isProminent || components.allSatisfy({ Int($0).map { (1...30).contains($0) } == true }) else { continue }
+                    }
+
+                    let rawTitle = String(text[titleRange]).trimmingCharacters(in: .whitespaces)
+                    // Run-in subheadings can share a line with the opening sentence of a paragraph.
+                    let runInEnd = components.count >= 3 && !isProminent && !parentPath.isEmpty
+                        ? rawTitle.range(of: #"(?<=\p{L}{3})\.\s+(?=\p{Lu})"#, options: .regularExpression)
+                        : nil
+                    let titlePart = runInEnd.map { String(rawTitle[..<$0.lowerBound]) } ?? rawTitle
+                    guard titlePart.count <= (isProminent ? 85 : 60) else { continue }
+                    if !isProminent, runInEnd == nil {
+                        let looksLikeProse = titlePart.range(of: #"[“"?？。；=]|[.,;:，-]$"#, options: .regularExpression) != nil
+                            || (titlePart.contains("，") && titlePart.count > 22)
+                            || (titlePart.contains(", ") && titlePart.count > 42)
+                        guard !looksLikeProse else { continue }
+                        if isRoot, hasFontInfo {
+                            guard line.hasGeometry, bodyColumnWidth > 0,
+                                  line.bounds.width < bodyColumnWidth * 0.55, titlePart.count <= 42 else { continue }
+                        }
+                    }
+
+                    var heading = line
+                    heading.text = String(text[..<titleRange.lowerBound]) + titlePart
+                    var joinedLines = 0
+                    if isProminent {
+                        let joined = joinedNumberedHeading(heading, number: number,
+                                                           following: lines[(idx + 1)...], bodyColumnWidth: bodyColumnWidth)
+                        heading = joined.line
+                        joinedLines = joined.consumed
+                    }
+
+                    // Keep an orphan subsection at the root instead of nesting it under an unrelated heading.
+                    let parentLevel = parentPath.last?.level ?? (explicitChapterOpen ? 0 : -1)
+                    let level = isRoot ? 0 : min(3, parentLevel + 1)
+                    let ordinal = isRoot ? "ordinal:\(number)" : nil
+                    let title = repairHeadingLigatures(heading, in: document, pageIndex: page.index,
+                                                       hasRunInBody: runInEnd != nil)
+                    if appendHeading(title: title, page: page, line: line, level: level, ordinalKey: ordinal) {
+                        numberedAncestors = Array(parentPath)
+                        numberedAncestors.append((components, level))
+                        idx += joinedLines
+                    }
                 } else if standaloneHeadings.contains(text.lowercased())
                             || ((text.hasPrefix("附录") || text.hasPrefix("附錄")) && text.count <= 20) {
                     if ["references", "bibliography", "参考文献", "參考文獻"].contains(text.lowercased()) {
@@ -1739,6 +1811,69 @@ enum AutomaticOutlineGenerator {
             }
         }
         return ("\(line.text)\(separator)\(next.text)", true)
+    }
+
+    private static func repairHeadingLigatures(
+        _ heading: PageLine, in document: PDFDocument, pageIndex: Int, hasRunInBody: Bool
+    ) -> String {
+        let title = heading.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let source = title as NSString
+        let marks = damagedLigature.matches(in: title, range: NSRange(location: 0, length: source.length))
+        guard !marks.isEmpty, heading.hasGeometry, !Task.isCancelled,
+              let page = document.page(at: pageIndex), page.rotation % 360 == 0,
+              let data = page.dataRepresentation,
+              let recognized = try? PageTextRecognition.recognize(pageData: data, selectionBounds: heading.bounds) else {
+            return heading.text
+        }
+
+        // Accept the rendered spelling when it agrees with the native title outside the damaged glyphs.
+        var pattern = "^("
+        var offset = 0
+        for mark in marks {
+            pattern += NSRegularExpression.escapedPattern(for: source.substring(with:
+                NSRange(location: offset, length: mark.range.location - offset)))
+            pattern += "(?:ffi|ffl|ff|fi|fl)"
+            offset = NSMaxRange(mark.range)
+        }
+        pattern += NSRegularExpression.escapedPattern(for: source.substring(from: offset)) + ")"
+        pattern += hasRunInBody ? #"(?:\.\s|$)"# : "$"
+        let visible = recognized.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let matched = regex.firstMatch(in: visible, range: NSRange(visible.startIndex..., in: visible)),
+              let range = Range(matched.range(at: 1), in: visible) else { return heading.text }
+        return String(visible[range])
+    }
+
+    private static func joinedNumberedHeading(
+        _ line: PageLine, number: String, following: ArraySlice<PageLine>, bodyColumnWidth: CGFloat
+    ) -> (line: PageLine, consumed: Int) {
+        guard line.hasGeometry, line.fontSize > 0 else { return (line, 0) }
+        var joined = line
+        var previous = line
+        var consumed = 0
+        let maximumIndent = line.fontSize * (1.4 + CGFloat(number.count) * 0.75)
+        for next in following {
+            let indent = next.bounds.minX - line.bounds.minX
+            let hanging = indent >= line.fontSize * 0.45 && indent <= maximumIndent
+            let flush = abs(indent) <= line.fontSize * 0.35
+                && bodyColumnWidth > 0 && line.bounds.width >= bodyColumnWidth * 0.85
+            let step = previous.bounds.midY - next.bounds.midY
+            let height = max(line.bounds.height, next.bounds.height)
+            guard next.hasGeometry, hanging || flush,
+                  next.bounds.minX < line.bounds.maxX,
+                  step >= height * 0.55, step <= height * 1.5,
+                  abs(line.endFontSize - next.fontSize) <= 0.5,
+                  abs(next.fontSize - next.endFontSize) <= 0.5,
+                  line.isEndBold == next.isBold, next.isBold == next.isEndBold,
+                  !isStructuralHeadingLine(next.text),
+                  !next.text.hasSuffix("."), !next.text.hasSuffix("。"),
+                  joined.text.count + next.text.count <= 150 else { break }
+            joined.text += (joined.text.hasSuffix("-") ? "" : " ") + next.text
+            joined.bounds = joined.bounds.union(next.bounds)
+            previous = next
+            consumed += 1
+        }
+        return (joined, consumed)
     }
 
     private static func wrappedHeadingContinuation(

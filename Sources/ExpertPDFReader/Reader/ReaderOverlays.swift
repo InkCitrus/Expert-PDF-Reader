@@ -68,9 +68,7 @@ struct SearchResultsPanel: View {
                 tab.selectNextSearchMatch()
             }
             PanelHeaderIconButton(icon: "xmark", tooltip: L10n.tr("关闭搜索", "Close Search"), isDark: isDark) {
-                withAnimation(AppAnimation.panel) {
-                    tab.endSearch()
-                }
+                tab.endSearch()
             }
         }
         .padding(.horizontal, 14)

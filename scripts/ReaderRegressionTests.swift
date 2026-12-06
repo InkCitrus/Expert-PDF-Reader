@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import Foundation
 import PDFKit
+import SwiftUI
 import UniformTypeIdentifiers
 
 @main
@@ -2390,6 +2391,53 @@ struct ReaderRegressionTests {
                   && generated.map(\.level) == [0, 1, 0],
                   "documents without embedded bookmarks derive a hierarchical outline from headings")
 
+            let numberedURL = root.appendingPathComponent("NumberedHeadings.pdf")
+            var numberedBox = CGRect(x: 0, y: 0, width: 760, height: 800)
+            let numberedContext = CGContext(numberedURL as CFURL, mediaBox: &numberedBox, nil)!
+            let numberedPages: [[(text: String, x: CGFloat, y: CGFloat, size: CGFloat)]] = [
+                [("ABSTRACT", 52, 710, 16),
+                 ("9.1 Standalone Subsection", 52, 618, 15),
+                 ("12 participants chose a separate category", 52, 574, 11)],
+                [("1 NOTES ON NUMBERED SECTIONS", 52, 700, 16),
+                 ("AND THEIR STRUCTURE", 75, 682, 16),
+                 ("1.1 A Quoted “Example”", 52, 627, 15),
+                 ("1.1.1 Tools, Methods, and Principles for Repeated Measurements. The reader should see only the heading in the outline.", 52, 581, 11)],
+                [("2 RESULTS", 52, 705, 16),
+                 ("2.1 Measurements", 380, 690, 15),
+                 ("REFERENCES", 52, 603, 16),
+                 ("3. A bibliographic entry that starts with a number", 52, 578, 11),
+                 ("A SUPPORTING DATA", 52, 503, 16),
+                 ("A.1 Data Tables", 52, 459, 15)]
+            ]
+            for items in numberedPages {
+                numberedContext.beginPDFPage(nil)
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: numberedContext, flipped: false)
+                for item in items {
+                    (item.text as NSString).draw(at: CGPoint(x: item.x, y: item.y),
+                        withAttributes: [.font: NSFont.systemFont(ofSize: item.size)])
+                }
+                for y in stride(from: 400, through: 260, by: -14) {
+                    ("Body text uses regular type and may contain several sentences. It fills the space below the headings." as NSString)
+                        .draw(at: CGPoint(x: 52, y: y), withAttributes: [.font: NSFont.systemFont(ofSize: 11)])
+                }
+                NSGraphicsContext.restoreGraphicsState()
+                numberedContext.endPDFPage()
+            }
+            numberedContext.closePDF()
+            let numbered = AutomaticOutlineGenerator.generate(document: PDFDocument(url: numberedURL)!, pageLabels: [:])
+            check(numbered.map(\.title) == ["ABSTRACT", "9.1 Standalone Subsection",
+                "1 NOTES ON NUMBERED SECTIONS AND THEIR STRUCTURE", "1.1 A Quoted “Example”",
+                "1.1.1 Tools, Methods, and Principles for Repeated Measurements",
+                "2 RESULTS", "2.1 Measurements", "REFERENCES", "A SUPPORTING DATA", "A.1 Data Tables"]
+                  && numbered.map(\.level) == [0, 0, 0, 1, 2, 0, 1, 0, 0, 1],
+                  "generated outline recognizes bare numbers, wrapped headings, quoted and run-in titles, and appendix sections")
+            let lastNumberedSection = numbered.first { $0.title == "2.1 Measurements" }
+            check(lastNumberedSection?.pageIndex == 2
+                  && (lastNumberedSection?.destinationPoint?.x ?? 0) > 370
+                  && (lastNumberedSection?.destinationPoint?.y ?? 0) > 690,
+                  "generated numbered sections retain the destination of the heading in the second column")
+
             let tocURL = root.appendingPathComponent("OCRStyleContents.pdf")
             outlineBox = CGRect(x: 0, y: 0, width: 600, height: 800)
             let tocContext = CGContext(tocURL as CFURL, mediaBox: &outlineBox, nil)!
@@ -3813,6 +3861,95 @@ struct ReaderRegressionTests {
                 let reenteredCh2 = PDFOutlinePanel.reconciledScrollExpansion(state: leftCh2, targetAncestors: [ch2.id])
                 check(reenteredCh2.expandedIDs == [ch1.id, ch2.id] && reenteredCh2.autoExpandedIDs == [ch2.id],
                       "re-entering a previously collapsed chapter auto-expands it again")
+            }
+
+            // TabStripAnchor inactive outgoing strip must not steal session.tabStripView during layout toggle
+            do {
+                let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+                let session = ReaderWindowSession(isPrimary: true, tabs: [.home(UUID())], selectedTabID: UUID())
+                let activeHost = NSHostingView(rootView: TabStripAnchor(session: session, axis: .horizontal, isActive: true).frame(width: 400, height: 40))
+                let outgoingHost = NSHostingView(rootView: TabStripAnchor(session: session, axis: .vertical, isActive: false).frame(width: 48, height: 300))
+                win.contentView?.addSubview(activeHost)
+                win.contentView?.addSubview(outgoingHost)
+                win.layoutIfNeeded()
+                let claimed = session.tabStripView
+                check(claimed != nil && claimed!.isDescendant(of: activeHost),
+                      "TabStripAnchor active strip retains session.tabStripView while inactive outgoing strip finishes animating")
+                outgoingHost.removeFromSuperview()
+                check(session.tabStripView === claimed,
+                      "unmounting inactive outgoing TabStripAnchor leaves active session.tabStripView intact")
+                var reveal = PanelWidthReveal(width: 0) { _ in EmptyView() }
+                reveal.animatableData = 240
+                check(reveal.width == 240 && reveal.animatableData == 240,
+                      "PanelWidthReveal animates panel width cleanly")
+                win.orderOut(nil)
+            }
+
+            // LiveTabDeckState mounts tabs lazily in stable order, preserves them across Home/switches, evicts LRU, and drops closed tabs
+            do {
+                var deck = LiveTabDeckState(capacity: 3)
+                let t1 = UUID(), t2 = UUID(), t3 = UUID(), t4 = UUID()
+                deck.reconcile(openTabIDs: [t1, t2, t3, t4], activeTabID: t1)
+                check(deck.mountedIDs == [t1], "LiveTabDeckState mounts only visited active tab initially")
+                deck.reconcile(openTabIDs: [t1, t2, t3, t4], activeTabID: t2)
+                deck.reconcile(openTabIDs: [t1, t2, t3, t4], activeTabID: t1)
+                check(deck.mountedIDs == [t1, t2], "LiveTabDeckState keeps stable ForEach mount order across tab switches")
+                // Switching to Home keeps mounted PDFViews warm behind HomeTabRootView
+                deck.reconcile(openTabIDs: [t1, t2, t3, t4], activeTabID: nil)
+                check(deck.mountedIDs == [t1, t2], "LiveTabDeckState preserves mounted tabs while viewing Home")
+                // Visiting t3 fills capacity, visiting t4 evicts LRU (t2, since t1 was visited more recently than t2)
+                deck.reconcile(openTabIDs: [t1, t2, t3, t4], activeTabID: t3)
+                deck.reconcile(openTabIDs: [t4, t3, t1, t2], activeTabID: t4)
+                check(deck.mountedIDs == [t1, t3, t4], "LiveTabDeckState evicts LRU tab while preserving stable order of remaining tabs")
+                // Closing t3 drops it immediately
+                deck.reconcile(openTabIDs: [t4, t1, t2], activeTabID: t4)
+                check(deck.mountedIDs == [t1, t4], "LiveTabDeckState immediately unmounts closed or detached tabs")
+            }
+
+            // Live deck hide/unhide pauses autoScales while inactive, skips hidden tabs in focused(in:)/isLive, and preserves tiles
+            do {
+                let deckURLA = try fixture("DeckTabA")
+                let deckURLB = try fixture("DeckTabB")
+                let docA = PDFDocument(url: deckURLA)!
+                let docB = PDFDocument(url: deckURLB)!
+                let frame = NSRect(x: 0, y: 0, width: 520, height: 640)
+                let hostWin = NSWindow(contentRect: frame, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+                let container = NSView(frame: frame)
+                hostWin.contentView = container
+                let viewA = ThemedPDFView(frame: frame)
+                viewA.wantsLayer = true
+                viewA.autoScales = true
+                viewA.wantsAutoScales = true
+                viewA.document = docA
+                let viewB = ThemedPDFView(frame: frame)
+                viewB.wantsLayer = true
+                viewB.autoScales = true
+                viewB.wantsAutoScales = true
+                viewB.document = docB
+                container.addSubview(viewA)
+                container.addSubview(viewB)
+                viewB.setActiveTab(false)
+                hostWin.orderFrontRegardless()
+                hostWin.layoutIfNeeded()
+                try? await Task.sleep(nanoseconds: 250_000_000)
+
+                check(ThemedPDFView.focused(in: hostWin) === viewA,
+                      "ThemedPDFView.focused skips hidden inactive deck tabs")
+                check(PDFReaderCanvasView.Coordinator.isLive(viewA) && !PDFReaderCanvasView.Coordinator.isLive(viewB),
+                      "Coordinator.isLive reports true only for the active visible tab")
+                check(!viewB.autoScales && viewB.wantsAutoScales,
+                      "inactive deck tab pauses autoScales while remembering wantsAutoScales")
+
+                // Switch active from A -> B -> A and verify zero tile wipe
+                viewA.setActiveTab(false)
+                viewB.setActiveTab(true)
+                check(ThemedPDFView.focused(in: hostWin) === viewB,
+                      "ThemedPDFView.focused tracks newly activated tab")
+                viewB.setActiveTab(false)
+                viewA.setActiveTab(true)
+                check(viewA.autoScales && !viewA.isHidden && PDFReaderCanvasView.Coordinator.isLive(viewA),
+                      "reactivating deck tab immediately restores visibility, autoScales, and live status")
+                hostWin.orderOut(nil)
             }
         }
         if !failures.isEmpty {

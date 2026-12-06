@@ -170,12 +170,10 @@ public final class AppStore: ObservableObject {
     }
 
     func toggleLeftPanel(in session: ReaderWindowSession) {
-        withAnimation(AppAnimation.panel) {
-            if let tab = session.activeDocumentTab {
-                tab.isLeftSidebarVisible.toggle()
-            } else {
-                session.isHomeSidebarVisible.toggle()
-            }
+        if let tab = session.activeDocumentTab {
+            tab.isLeftSidebarVisible.toggle()
+        } else {
+            session.isHomeSidebarVisible.toggle()
         }
     }
 
@@ -641,14 +639,12 @@ public final class AppStore: ObservableObject {
     public func selectHomeTab(in sessionID: UUID? = nil) {
         pruneMissingDocuments()
         let targetSession = session(withID: sessionID)
-        performAnimated(AppAnimation.tab) {
-            if let existing = targetSession.tabs.first(where: { $0.isHome }) {
-                targetSession.selectedTabID = existing.id
-            } else {
-                let newID = UUID()
-                targetSession.tabs.insert(.home(newID), at: 0)
-                targetSession.selectedTabID = newID
-            }
+        if let existing = targetSession.tabs.first(where: { $0.isHome }) {
+            targetSession.selectedTabID = existing.id
+        } else {
+            let newID = UUID()
+            targetSession.tabs.insert(.home(newID), at: 0)
+            targetSession.selectedTabID = newID
         }
     }
 
@@ -656,9 +652,7 @@ public final class AppStore: ObservableObject {
         let targetSession = session(withID: sessionID)
         if targetSession.activeDocumentTab == nil {
             if let returnID = targetSession.returnableDocumentTabID {
-                performAnimated(AppAnimation.tab) {
-                    targetSession.selectedTabID = returnID
-                }
+                targetSession.selectedTabID = returnID
             } else if targetSession.homeCurrentPage != .home {
                 performAnimated(AppAnimation.tab) {
                     targetSession.homeCurrentPage = .home

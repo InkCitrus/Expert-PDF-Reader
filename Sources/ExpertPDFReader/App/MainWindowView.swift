@@ -18,6 +18,8 @@ public struct MainWindowView: View {
     @State private var isSidebarResizing = false
     @State private var isSidebarMenuTracking = false
     @State private var isDropTargeted = false
+    @State private var navAnimatedTabID: UUID?
+    @State private var tabDeck = LiveTabDeckState()
     private var isDark: Bool { colorScheme == .dark }
     private var accent: Color { store.accentColor.color(isDark: isDark) }
 
@@ -84,8 +86,27 @@ public struct MainWindowView: View {
             session.sidebarTabHoverView?.isMenuTracking = false
             session.sidebarTabHoverView?.reconcileHover()
         }
-        .onChange(of: store.tabsInSidebar) { _, _ in
+        .onAppear {
+            navAnimatedTabID = session.selectedTabID
+            reconcileTabDeck()
+        }
+        .onChange(of: session.selectedTabID) { _, newID in
+            navAnimatedTabID = newID
+            reconcileTabDeck()
+        }
+        .onChange(of: openDocumentTabs.map(\.id)) { _, _ in
+            reconcileTabDeck()
+        }
+        .onChange(of: store.tabsInSidebar) { _, inSidebar in
             session.tabGroupNameEdit = nil
+            if !inSidebar {
+                isSidebarHovered = false
+                isSidebarDragging = false
+                isSidebarMenuTracking = false
+                session.sidebarTabHoverView?.isMenuTracking = false
+                sidebarPopupResizeWidth = nil
+                isSidebarResizing = false
+            }
         }
         .toolbar {
             // Keep the compact native toolbar alive: SwiftUI removes an empty one and shrinks tabs to 32pt.
@@ -136,29 +157,33 @@ public struct MainWindowView: View {
                     .overlay { WindowDragArea(onClick: goHome) }
             }
             .frame(width: controlsWidth)
-            if store.tabsInSidebar {
-                Text(store.windowTitle(for: session))
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(AppPalette.labelPrimary(isDark))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.trailing, max(0, controlsWidth - trailingControlsWidth))
-                HStack(spacing: 0) {
-                    TitlebarTabLayoutButton(tabsInSidebar: true, isDark: isDark, width: 30) {
-                        withAnimation(AppAnimation.reduceMotion ? nil : AppAnimation.panel) {
-                            store.tabsInSidebar = false
-                        }
-                    }
-                    TitlebarShortcutsButton(isDark: isDark, width: 34) {
-                        store.activateWindowSession(session.id)
-                        store.presentShortcutsSheet(in: session.id)
-                    }
+            ZStack {
+                if store.tabsInSidebar {
+                    Text(store.windowTitle(for: session))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(AppPalette.labelPrimary(isDark))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(.trailing, max(0, controlsWidth - trailingControlsWidth))
+                        .transition(.opacity)
+                } else {
+                    TabBarView(store: store, session: session, isDark: isDark)
+                        .transition(.opacity)
                 }
-                .frame(width: trailingControlsWidth, alignment: .trailing)
-            } else {
-                TabBarView(store: store, session: session, isDark: isDark)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(AppAnimation.reduceMotion ? nil : AppAnimation.sidebarToggle, value: store.tabsInSidebar)
+            HStack(spacing: 0) {
+                TitlebarTabLayoutButton(tabsInSidebar: store.tabsInSidebar, isDark: isDark, width: 30) {
+                    store.tabsInSidebar.toggle()
+                }
+                TitlebarShortcutsButton(isDark: isDark, width: 34) {
+                    store.activateWindowSession(session.id)
+                    store.presentShortcutsSheet(in: session.id)
+                }
+            }
+            .frame(width: trailingControlsWidth, alignment: .trailing)
         }
         .background(WindowDragArea())
         .background(AppPalette.tabStripBackground(isDark))
@@ -179,54 +204,104 @@ public struct MainWindowView: View {
         store.toggleHomeTab(in: session.id)
     }
 
+    private var openDocumentTabs: [DocumentTabState] {
+        session.tabs.compactMap { tab in
+            guard case .document(let state) = tab else { return nil }
+            return state
+        }
+    }
+
+    private func reconcileTabDeck() {
+        tabDeck.reconcile(
+            openTabIDs: openDocumentTabs.map(\.id),
+            activeTabID: session.activeDocumentTab?.id
+        )
+    }
+
+    private var mountedDocumentTabs: [DocumentTabState] {
+        let openTabs = openDocumentTabs
+        let byID = Dictionary(uniqueKeysWithValues: openTabs.map { ($0.id, $0) })
+        let ids = tabDeck.resolvedMountedIDs(
+            openTabIDs: openTabs.map(\.id),
+            activeTabID: session.activeDocumentTab?.id
+        )
+        return ids.compactMap { byID[$0] }
+    }
+
     private func windowContent(windowWidth: CGFloat) -> some View {
         let showsNavigation = store.isLeftPanelVisible(in: session)
-        let railWidth = store.tabsInSidebar ? SidebarTabMetrics.railWidth : 0
+        let targetRailWidth: CGFloat = store.tabsInSidebar ? SidebarTabMetrics.railWidth : 0
         let defaultWidth = session.activeDocumentTab == nil
             ? HomeTabRootView.sidebarWidth : ReaderLeftSidebarView.width
         let preferredWidth = sidebarWidth.map { CGFloat($0) } ?? defaultWidth
         let minimumWidth: CGFloat = 180
-        let maximumWidth = max(minimumWidth, min(480, windowWidth - railWidth - 360))
+        let maximumWidth = max(minimumWidth, min(480, windowWidth - targetRailWidth - 360))
         let gripWidth: CGFloat = 12
         func boundedWidth(_ width: CGFloat) -> CGFloat {
             min(max(width, minimumWidth), maximumWidth)
         }
         let width = boundedWidth(sidebarResizeWidth ?? preferredWidth)
+        let targetNavWidth: CGFloat = showsNavigation ? width : 0
+        let shouldAnimateNav = sidebarResizeWidth == nil
+            && !AppAnimation.reduceMotion
+            && navAnimatedTabID == session.selectedTabID
         let isCollapsed = !isSidebarHovered && !isSidebarDragging && !isSidebarMenuTracking && !isSidebarResizing
             && session.editingTabGroupID == nil
         let defaultPopupWidth = min(400, max(360, windowWidth * 0.37))
         let popupMin: CGFloat = 240
         // Even a minimum-size window must fit the default popup, or the list opens narrower than intended
-        let popupMax = max(defaultPopupWidth, min(640, windowWidth - railWidth - 320))
+        let popupMax = max(defaultPopupWidth, min(640, windowWidth - targetRailWidth - 320))
         func boundedPopup(_ w: CGFloat) -> CGFloat { min(max(w, popupMin), popupMax) }
         let storedPopupWidth = sidebarPopupWidth.map { CGFloat($0) } ?? defaultPopupWidth
         let popupWidth = boundedPopup(sidebarPopupResizeWidth ?? storedPopupWidth)
-        let visibleTabsWidth = isCollapsed ? railWidth : popupWidth
+        let visibleTabsWidth: CGFloat = store.tabsInSidebar
+            ? (isCollapsed ? SidebarTabMetrics.railWidth : popupWidth)
+            : 0
 
         return HStack(spacing: 0) {
-            if store.tabsInSidebar { Color.clear.frame(width: railWidth) }
-            if showsNavigation {
-                navigationColumn(width: width)
-                    .clipped()
-                    .transition(
-                        AppAnimation.reduceMotion
-                            ? .opacity
-                            : .move(edge: .leading).combined(with: .opacity)
-                    )
+            PanelWidthReveal(width: targetRailWidth) { currentRailWidth in
+                Color.clear.frame(width: max(0, currentRailWidth))
             }
-            ZStack {
-                if let tab = session.activeDocumentTab {
-                    PDFReaderView(store: store, tab: tab).id(tab.id)
-                } else {
-                    HomeTabRootView(store: store, session: session)
+            .animation(AppAnimation.reduceMotion ? nil : AppAnimation.sidebarToggle, value: store.tabsInSidebar)
+
+            PanelWidthReveal(width: targetNavWidth) { currentNavWidth in
+                if currentNavWidth > 0.5 {
+                    navigationColumn(width: width)
+                        .frame(width: currentNavWidth, alignment: .trailing)
+                        .clipped()
+                        .overlay(alignment: .trailing) {
+                            AppPalette.panelHairline(isDark)
+                                .frame(width: 1)
+                                .allowsHitTesting(false)
+                        }
                 }
             }
-            // Keep heavyweight PDFViews from overlapping during rapid tab switching.
+            .animation(shouldAnimateNav ? AppAnimation.sidebarToggle : nil, value: showsNavigation)
+
+            ZStack {
+                ForEach(mountedDocumentTabs) { tab in
+                    let isActive = session.selectedTabID == tab.id
+                    PDFReaderView(store: store, tab: tab, isActiveTab: isActive)
+                        .opacity(isActive ? 1 : 0)
+                        .zIndex(isActive ? 1 : 0)
+                        .allowsHitTesting(isActive)
+                        .accessibilityHidden(!isActive)
+                }
+                if session.activeDocumentTab == nil {
+                    HomeTabRootView(store: store, session: session)
+                        .zIndex(2)
+                }
+            }
+            // Keep tab switches instantaneous without implicit cross-fades across live PDFViews.
             .transaction { $0.animation = nil }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(
+                session.activeDocumentTab != nil
+                    ? store.resolvedPDFTheme(isDark: isDark).documentBackgroundColor(isDarkUI: isDark)
+                    : AppPalette.homeContentBackground(isDark)
+            )
             .clipped()
         }
-        .animation(sidebarResizeWidth == nil ? AppAnimation.panel : nil, value: showsNavigation)
         .overlay(alignment: .leading) {
             if showsNavigation {
                 ReaderResizeHandle(axis: .horizontal, length: width) { newWidth, ended in
@@ -241,28 +316,29 @@ public struct MainWindowView: View {
                     }
                 }
                 .frame(width: gripWidth)
-                .overlay {
-                    AppPalette.panelHairline(isDark)
-                        .frame(width: 1)
-                        .allowsHitTesting(false)
-                }
-                .offset(x: railWidth + width - gripWidth / 2)
-                .transition(.opacity)
+                .offset(x: targetRailWidth + width - gripWidth / 2)
+                .animation(
+                    sidebarResizeWidth == nil && !AppAnimation.reduceMotion ? AppAnimation.sidebarToggle : nil,
+                    value: store.tabsInSidebar
+                )
                 .onDisappear { sidebarResizeWidth = nil }
             }
         }
-        .animation(sidebarResizeWidth == nil ? AppAnimation.panel : nil, value: showsNavigation)
         .overlay(alignment: .topLeading) {
-            if store.tabsInSidebar {
-                SidebarReveal(width: visibleTabsWidth) { drawerWidth in
+            PanelWidthReveal(width: visibleTabsWidth) { drawerWidth in
+                if drawerWidth > 0.5 {
+                    let railWidth = SidebarTabMetrics.railWidth
                     // The clip and the row highlights use the same animated width. Titles keep
                     // their full layout until the edge reaches the rail.
-                    let expandedLayout = !isCollapsed || drawerWidth > railWidth + 0.5
-                    let reveal = min(1, max(0, (drawerWidth - railWidth) / (popupWidth - railWidth)))
+                    let expandedLayout = store.tabsInSidebar && (!isCollapsed || drawerWidth > railWidth + 0.5)
+                    let reveal = store.tabsInSidebar
+                        ? min(1, max(0, (drawerWidth - railWidth) / max(1, popupWidth - railWidth)))
+                        : 0
                     sidebarTabsColumn(width: expandedLayout ? popupWidth : railWidth,
-                                      visibleWidth: drawerWidth, isCollapsed: !expandedLayout,
+                                      visibleWidth: max(railWidth, drawerWidth),
+                                      isCollapsed: !expandedLayout,
                                       drawerReveal: reveal)
-                    .frame(width: drawerWidth, alignment: .leading)
+                    .frame(width: drawerWidth, alignment: drawerWidth < railWidth ? .trailing : .leading)
                     .background {
                         SidebarBackdropMaterial(isDark: isDark, reveal: reveal)
                             .allowsHitTesting(false)
@@ -277,7 +353,7 @@ public struct MainWindowView: View {
                             .allowsHitTesting(false)
                     }
                     .overlay(alignment: .trailing) {
-                        if !isCollapsed {
+                        if store.tabsInSidebar && !isCollapsed {
                             ReaderResizeHandle(axis: .horizontal, length: popupWidth, priority: 3) { newWidth, ended in
                                 let bounded = boundedPopup(newWidth)
                                 if ended {
@@ -300,21 +376,18 @@ public struct MainWindowView: View {
                     }
                     .shadow(color: .black.opacity(reveal * (isDark ? 0.32 : 0.14)), radius: 16, x: 6, y: 0)
                     .shadow(color: .black.opacity(reveal * (isDark ? 0.16 : 0.06)), radius: 2, x: 1, y: 0)
-                    .background(SidebarTabHoverArea(session: session) { isSidebarHovered = $0 })
+                    .background(SidebarTabHoverArea(session: session) {
+                        if store.tabsInSidebar {
+                            isSidebarHovered = $0
+                        }
+                    })
                 }
-                .animation(AppAnimation.sidebarReveal, value: isCollapsed)
-                .onChange(of: session.editingTabGroupID) { _, newValue in
-                    if newValue == nil {
-                        session.sidebarTabHoverView?.reconcileHover()
-                    }
-                }
-                .onDisappear {
-                    isSidebarHovered = false
-                    isSidebarDragging = false
-                    isSidebarMenuTracking = false
-                    session.sidebarTabHoverView?.isMenuTracking = false
-                    sidebarPopupResizeWidth = nil
-                    isSidebarResizing = false
+            }
+            .animation(AppAnimation.sidebarReveal, value: isCollapsed)
+            .animation(AppAnimation.reduceMotion ? nil : AppAnimation.sidebarToggle, value: store.tabsInSidebar)
+            .onChange(of: session.editingTabGroupID) { _, newValue in
+                if newValue == nil {
+                    session.sidebarTabHoverView?.reconcileHover()
                 }
             }
         }
@@ -346,17 +419,47 @@ public struct MainWindowView: View {
 
 }
 
-private struct SidebarReveal<Content: View>: View, Animatable {
-    var width: CGFloat
-    @ViewBuilder let content: (CGFloat) -> Content
+/// Tracks up to `capacity` recently visited document tabs per window in a stable mount order.
+/// Keeping recent tabs mounted inside the window's `ZStack` avoids detaching `PDFView`s or
+/// collapsing their frames to `0×0` on tab switch (which wipes PDFKit's tile cache and causes
+/// a brief blank-gray flash while tiles re-rasterize asynchronously).
+struct LiveTabDeckState: Equatable {
+    static let defaultCapacity = 6
 
-    var animatableData: CGFloat {
-        get { width }
-        set { width = newValue }
+    /// Stable order used by `ForEach` so switching or reordering tabs never moves mounted views.
+    private(set) var mountedIDs: [UUID] = []
+    /// Oldest-first recency order for bounded LRU eviction.
+    private(set) var recencyOrder: [UUID] = []
+    let capacity: Int
+
+    init(capacity: Int = defaultCapacity) {
+        self.capacity = max(1, capacity)
     }
 
-    var body: some View {
-        content(width).transaction { $0.animation = nil }
+    mutating func reconcile(openTabIDs: [UUID], activeTabID: UUID?) {
+        let openSet = Set(openTabIDs)
+        mountedIDs.removeAll { !openSet.contains($0) }
+        recencyOrder.removeAll { !openSet.contains($0) }
+
+        if let activeTabID, openSet.contains(activeTabID) {
+            recencyOrder.removeAll { $0 == activeTabID }
+            recencyOrder.append(activeTabID)
+            if !mountedIDs.contains(activeTabID) {
+                mountedIDs.append(activeTabID)
+            }
+        }
+
+        while mountedIDs.count > capacity {
+            guard let victim = recencyOrder.first(where: { $0 != activeTabID }) else { break }
+            recencyOrder.removeAll { $0 == victim }
+            mountedIDs.removeAll { $0 == victim }
+        }
+    }
+
+    func resolvedMountedIDs(openTabIDs: [UUID], activeTabID: UUID?) -> [UUID] {
+        var copy = self
+        copy.reconcile(openTabIDs: openTabIDs, activeTabID: activeTabID)
+        return copy.mountedIDs
     }
 }
 
@@ -413,8 +516,21 @@ final class ReaderCursorArbiter {
     /// Called synchronously from `ThemedPDFView.mouseMoved` so the region cursor replaces PDFKit's in the
     /// same event (no flash), and from the deferred relayout path.
     func cursor(at point: NSPoint, in window: NSWindow) -> NSCursor? {
-        let live = regions.filter { $0.view?.window === window }.sorted { $0.priority > $1.priority }
+        let live = regions.filter { region in
+            guard let view = region.view, view.window === window else { return false }
+            return Self.isViewVisible(view)
+        }.sorted { $0.priority > $1.priority }
         return resolve(point, live, window)
+    }
+
+    private static func isViewVisible(_ view: NSView) -> Bool {
+        if view.isHiddenOrHasHiddenAncestor { return false }
+        var layer = view.layer
+        while let current = layer {
+            if current.isHidden || current.opacity <= 0.001 { return false }
+            layer = current.superlayer
+        }
+        return true
     }
 
     private func resolve(_ point: NSPoint, _ live: [Region], _ window: NSWindow) -> NSCursor? {
@@ -491,19 +607,25 @@ struct PanelCursorRect: NSViewRepresentable {
         }
 
         override func mouseMoved(with event: NSEvent) {
+            guard !isHiddenOrHasHiddenAncestor else { return }
             if let window, let cursor = ReaderCursorArbiter.shared.cursor(at: event.locationInWindow, in: window) {
                 cursor.set()
             }
             ReaderCursorArbiter.shared.schedule(window)
         }
         override func mouseEntered(with event: NSEvent) {
+            guard !isHiddenOrHasHiddenAncestor else { return }
             if let window, let cursor = ReaderCursorArbiter.shared.cursor(at: event.locationInWindow, in: window) {
                 cursor.set()
             }
             ReaderCursorArbiter.shared.schedule(window)
         }
-        override func mouseExited(with event: NSEvent) { ReaderCursorArbiter.shared.schedule(window) }
+        override func mouseExited(with event: NSEvent) {
+            guard !isHiddenOrHasHiddenAncestor else { return }
+            ReaderCursorArbiter.shared.schedule(window)
+        }
         override func cursorUpdate(with event: NSEvent) {
+            guard !isHiddenOrHasHiddenAncestor else { return }
             if let window, let cursor = ReaderCursorArbiter.shared.cursor(at: event.locationInWindow, in: window) {
                 cursor.set()
             } else {
@@ -519,11 +641,13 @@ struct ReaderResizeHandle: NSViewRepresentable {
     let axis: Axis
     let length: CGFloat
     var priority: Int = 1
+    var isActive: Bool = true
     let onResize: (CGFloat, Bool) -> Void
 
     func makeNSView(context: Context) -> Handle {
         let handle = Handle()
         handle.priority = priority
+        handle.isHidden = !isActive
         return handle
     }
 
@@ -532,6 +656,12 @@ struct ReaderResizeHandle: NSViewRepresentable {
         view.length = length
         view.priority = priority
         view.onResize = onResize
+        if view.isHidden != !isActive {
+            view.isHidden = !isActive
+            if !isActive {
+                view.cancelActiveDrag()
+            }
+        }
     }
 
     final class Handle: NSView {
@@ -549,6 +679,10 @@ struct ReaderResizeHandle: NSViewRepresentable {
         private var dragStart: (position: CGFloat, length: CGFloat)?
         private var cursorTrackingArea: NSTrackingArea?
         private var resizeCursor: NSCursor { axis == .horizontal ? .resizeLeftRight : .resizeUpDown }
+
+        func cancelActiveDrag() {
+            dragStart = nil
+        }
 
         override var mouseDownCanMoveWindow: Bool { false }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -596,7 +730,7 @@ struct ReaderResizeHandle: NSViewRepresentable {
         // floating popup) covers this divider, fighting the arbiter's arrow each frame. Resolve through the
         // arbiter synchronously instead, so the divider yields to whatever is visually on top.
         private func applyArbiterCursor(_ event: NSEvent) {
-            guard let window else { return }
+            guard !isHiddenOrHasHiddenAncestor, let window else { return }
             let cursor = ReaderCursorArbiter.shared.cursor(at: event.locationInWindow, in: window)
             (cursor ?? resizeCursor).set()
         }
@@ -606,7 +740,7 @@ struct ReaderResizeHandle: NSViewRepresentable {
         override func cursorUpdate(with event: NSEvent) { applyArbiterCursor(event) }
 
         override func mouseExited(with event: NSEvent) {
-            guard let window else { return }
+            guard !isHiddenOrHasHiddenAncestor, let window else { return }
             let cursor = ReaderCursorArbiter.shared.cursor(at: event.locationInWindow, in: window)
             (cursor ?? NSCursor.arrow).set()
         }
@@ -693,6 +827,7 @@ struct TitlebarTabLayoutButton: View {
         Button(action: action) {
             Image(systemName: iconName)
                 .font(.system(size: 13, weight: .medium))
+                .contentTransition(.symbolEffect(.replace))
                 .foregroundStyle(isHovered ? AppPalette.labelPrimary(isDark) : AppPalette.labelSecondary(isDark))
                 .frame(width: 26, height: 26)
                 .background(

@@ -2390,6 +2390,53 @@ struct ReaderRegressionTests {
                   && generated.map(\.level) == [0, 1, 0],
                   "documents without embedded bookmarks derive a hierarchical outline from headings")
 
+            let numberedURL = root.appendingPathComponent("NumberedHeadings.pdf")
+            var numberedBox = CGRect(x: 0, y: 0, width: 760, height: 800)
+            let numberedContext = CGContext(numberedURL as CFURL, mediaBox: &numberedBox, nil)!
+            let numberedPages: [[(text: String, x: CGFloat, y: CGFloat, size: CGFloat)]] = [
+                [("ABSTRACT", 52, 710, 16),
+                 ("9.1 Standalone Subsection", 52, 618, 15),
+                 ("12 participants chose a separate category", 52, 574, 11)],
+                [("1 NOTES ON NUMBERED SECTIONS", 52, 700, 16),
+                 ("AND THEIR STRUCTURE", 75, 682, 16),
+                 ("1.1 A Quoted “Example”", 52, 627, 15),
+                 ("1.1.1 Tools, Methods, and Principles for Repeated Measurements. The reader should see only the heading in the outline.", 52, 581, 11)],
+                [("2 RESULTS", 52, 705, 16),
+                 ("2.1 Measurements", 380, 690, 15),
+                 ("REFERENCES", 52, 603, 16),
+                 ("3. A bibliographic entry that starts with a number", 52, 578, 11),
+                 ("A SUPPORTING DATA", 52, 503, 16),
+                 ("A.1 Data Tables", 52, 459, 15)]
+            ]
+            for items in numberedPages {
+                numberedContext.beginPDFPage(nil)
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: numberedContext, flipped: false)
+                for item in items {
+                    (item.text as NSString).draw(at: CGPoint(x: item.x, y: item.y),
+                        withAttributes: [.font: NSFont.systemFont(ofSize: item.size)])
+                }
+                for y in stride(from: 400, through: 260, by: -14) {
+                    ("Body text uses regular type and may contain several sentences. It fills the space below the headings." as NSString)
+                        .draw(at: CGPoint(x: 52, y: y), withAttributes: [.font: NSFont.systemFont(ofSize: 11)])
+                }
+                NSGraphicsContext.restoreGraphicsState()
+                numberedContext.endPDFPage()
+            }
+            numberedContext.closePDF()
+            let numbered = AutomaticOutlineGenerator.generate(document: PDFDocument(url: numberedURL)!, pageLabels: [:])
+            check(numbered.map(\.title) == ["ABSTRACT", "9.1 Standalone Subsection",
+                "1 NOTES ON NUMBERED SECTIONS AND THEIR STRUCTURE", "1.1 A Quoted “Example”",
+                "1.1.1 Tools, Methods, and Principles for Repeated Measurements",
+                "2 RESULTS", "2.1 Measurements", "REFERENCES", "A SUPPORTING DATA", "A.1 Data Tables"]
+                  && numbered.map(\.level) == [0, 0, 0, 1, 2, 0, 1, 0, 0, 1],
+                  "generated outline recognizes bare numbers, wrapped headings, quoted and run-in titles, and appendix sections")
+            let lastNumberedSection = numbered.first { $0.title == "2.1 Measurements" }
+            check(lastNumberedSection?.pageIndex == 2
+                  && (lastNumberedSection?.destinationPoint?.x ?? 0) > 370
+                  && (lastNumberedSection?.destinationPoint?.y ?? 0) > 690,
+                  "generated numbered sections retain the destination of the heading in the second column")
+
             let tocURL = root.appendingPathComponent("OCRStyleContents.pdf")
             outlineBox = CGRect(x: 0, y: 0, width: 600, height: 800)
             let tocContext = CGContext(tocURL as CFURL, mediaBox: &outlineBox, nil)!

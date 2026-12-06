@@ -271,7 +271,7 @@ public struct HomeTabRootView: View {
                 title: L10n.tr("收藏夹", "Favorites"),
                 count: store.favoriteDocuments.count,
                 showsControls: !store.favoriteDocuments.isEmpty,
-                destructiveTitle: L10n.tr("清空收藏夹", "Clear Favorites"),
+                destructiveTitle: L10n.tr("清除全部", "Clear All"),
                 onDestructive: { store.confirmClearFavorites(in: session.id) }
             )
 

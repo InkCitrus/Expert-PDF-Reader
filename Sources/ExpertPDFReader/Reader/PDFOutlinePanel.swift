@@ -21,7 +21,6 @@ struct PDFOutlinePanel: View {
     @ObservedObject var tab: DocumentTabState
     @ObservedObject private var location: ReadingLocation
     let isDark: Bool
-    @Environment(\.appAccentColor) private var accent
 
     @Binding var filterText: String
     @Binding var hasOutlineNodes: Bool
@@ -87,7 +86,7 @@ struct PDFOutlinePanel: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if hasLoaded && nodes.isEmpty {
-                if !store.autoGenerateOutline && tab.pdfDocument.outlineRoot == nil {
+                if !store.autoGenerateOutline {
                     VStack(spacing: 12) {
                         Image(systemName: "list.bullet.indent")
                             .font(.system(size: 26, weight: .light))
@@ -186,6 +185,11 @@ struct PDFOutlinePanel: View {
                 }
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if isGeneratedOutline && !isGenerating && !nodes.isEmpty {
+                generatedOutlineFooter
+            }
+        }
         .background(AppPalette.panelBackground(isDark))
         .onAppear {
             loadIfNeeded()
@@ -229,22 +233,45 @@ struct PDFOutlinePanel: View {
         }
         .onChange(of: store.autoGenerateOutline) { _, enabled in
             if !enabled {
-                if isGenerating || isGeneratedOutline {
-                    generationTask?.cancel()
-                    generationTask = nil
-                    isGenerating = false
-                    nodes = []
-                    expandedIDs = []
-                    autoExpandedIDs = []
-                    lastScrollTargetAncestors = []
-                    isGeneratedOutline = false
-                    hasLoaded = true
-                }
-            } else if nodes.isEmpty && tab.pdfDocument.outlineRoot == nil && !isGenerating {
+                clearGeneratedOutline()
+            } else if nodes.isEmpty && !isGenerating {
                 hasLoaded = false
                 loadIfNeeded()
             }
         }
+    }
+
+    private var generatedOutlineFooter: some View {
+        let closeLabel = store.autoGenerateOutline
+            ? L10n.tr("关闭自动识别目录", "Turn Off Auto-Recognize Outline")
+            : L10n.tr("关闭", "Close")
+        return GeneratedOutlineFooterBar(
+            statusTitle: L10n.tr("自动识别", "Auto-recognized"),
+            closeTooltip: closeLabel,
+            isDark: isDark
+        ) {
+            withAnimation(AppAnimation.snappy) {
+                if store.autoGenerateOutline {
+                    store.autoGenerateOutline = false
+                }
+                clearGeneratedOutline()
+            }
+        }
+    }
+
+    private func clearGeneratedOutline() {
+        guard isGenerating || isGeneratedOutline else { return }
+        generationTask?.cancel()
+        generationTask = nil
+        isGenerating = false
+        nodes = []
+        expandedIDs = []
+        autoExpandedIDs = []
+        lastScrollTargetAncestors = []
+        pinnedSelection = nil
+        userSelectedNodeID = nil
+        isGeneratedOutline = false
+        hasLoaded = true
     }
 
     private func syncOutlineAvailability() {
@@ -593,11 +620,7 @@ struct PDFOutlinePanel: View {
                     tab.applyPageScanIfNeeded(scan)
                 }
             }
-            guard !Task.isCancelled else {
-                isGenerating = false
-                generationTask = nil
-                return
-            }
+            guard !Task.isCancelled else { return }
             let scanSnapshot = tab.pageScan
             let oddIndexShift = scanSnapshot?.printedNumbers?.oddIndexShift ?? 0
             var labels = tab.pageIndicesByLabel
@@ -616,9 +639,9 @@ struct PDFOutlinePanel: View {
             } onCancel: {
                 worker.cancel()
             }
+            guard !Task.isCancelled else { return }
             isGenerating = false
             generationTask = nil
-            guard !Task.isCancelled else { return }
             tab.cachedGeneratedOutline = (scan: scanSnapshot, entries: generated)
             nodes = buildGeneratedNodes(generated)
             isGeneratedOutline = true
@@ -838,5 +861,61 @@ struct PDFOutlineRowView: View {
         .accessibilityAction(.default, onSelect)
         .onTapGesture(perform: onSelect)
         .onHover { isHovered = $0 }
+    }
+}
+
+private struct GeneratedOutlineFooterBar: View {
+    let statusTitle: String
+    let closeTooltip: String
+    let isDark: Bool
+    let onDismiss: () -> Void
+
+    @State private var isCloseHovered = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Rectangle()
+                .fill(AppPalette.panelSeparator(isDark))
+                .frame(height: 1)
+
+            HStack(spacing: 5) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundColor(AppPalette.labelTertiary(isDark))
+                    .accessibilityHidden(true)
+
+                Text(statusTitle)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(AppPalette.labelTertiary(isDark))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Spacer(minLength: 4)
+
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(
+                            isCloseHovered
+                                ? AppPalette.labelPrimary(isDark)
+                                : AppPalette.labelTertiary(isDark)
+                        )
+                        .frame(width: 24, height: 24)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(isCloseHovered ? AppPalette.sidebarRowHover(isDark) : Color.clear)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .animation(AppAnimation.micro, value: isCloseHovered)
+                }
+                .buttonStyle(TactilePressButtonStyle())
+                .help(closeTooltip)
+                .accessibilityLabel(Text(closeTooltip))
+                .onHover { isCloseHovered = $0 }
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 32)
+        }
+        .background(AppPalette.panelBackground(isDark))
     }
 }

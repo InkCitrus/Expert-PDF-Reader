@@ -99,6 +99,62 @@ struct ReaderRegressionTests {
                   "reverse dragging selects the same physical row in reading order")
         }
         do {
+            let left = ["Left opening fills the body line.", "Left paragraph has a second line.", "Left ending stays in its column."]
+            let right = ["Right opening is offset upward.", "Right paragraph has a second line.", "Right ending stays in its column."]
+            let caption = "A full-width caption runs above the two separate columns on the page."
+            let url = root.appendingPathComponent("StaggeredArticleColumns.pdf")
+            var box = CGRect(x: 0, y: 0, width: 600, height: 800)
+            let context = CGContext(url as CFURL, mediaBox: &box, nil)!
+            context.beginPDFPage(nil)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+            let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)]
+            (caption as NSString).draw(at: CGPoint(x: 52, y: 644), withAttributes: attributes)
+            for (index, line) in left.enumerated() {
+                (line as NSString).draw(at: CGPoint(x: 52, y: 610 - 16 * index), withAttributes: attributes)
+            }
+            for (index, line) in right.enumerated() {
+                (line as NSString).draw(at: CGPoint(x: 314, y: 616 - 16 * index), withAttributes: attributes)
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            context.endPDFPage()
+            context.closePDF()
+            let document = PDFDocument(url: url)!, page = document.page(at: 0)!
+            let text = (page.string ?? "") as NSString
+            let full = page.selection(for: box)!
+            func edge(of line: String, atEnd: Bool = false) -> CGPoint {
+                let bounds = page.selection(for: text.range(of: line))!.bounds(for: page)
+                return CGPoint(x: atEnd ? bounds.maxX + 0.25 : bounds.minX - 0.25, y: bounds.midY)
+            }
+            func repaired(_ a: CGPoint, _ b: CGPoint, original: PDFSelection) -> NativePDFSelection.Result? {
+                NativePDFSelection.corrected(original, in: document, from: page, at: a, to: page, at: b, force: true)
+            }
+
+            let leftStart = edge(of: left[0]), leftEnd = edge(of: left[2], atEnd: true)
+            let forward = repaired(leftStart, leftEnd, original: full)
+            let backward = repaired(leftEnd, leftStart, original: full)
+            check(forward?.text.string == left.joined(separator: "\n")
+                    && forward?.highlights.count == left.count
+                    && forward?.highlights.allSatisfy { $0.rect.maxX < 314 } == true,
+                  "a drag down the left column drops unrelated right-column glyphs from text and highlights")
+            check(backward?.text.string == forward?.text.string,
+                  "the reverse drag in one column preserves the same reading order")
+            let rightOnly = repaired(edge(of: right[0]), edge(of: right[2], atEnd: true), original: full)
+            check(rightOnly?.text.string == right.joined(separator: "\n")
+                    && rightOnly?.highlights.count == right.count
+                    && rightOnly?.highlights.allSatisfy { $0.rect.minX > 300 } == true,
+                  "a drag down the right column drops left-column glyphs even on staggered lines")
+
+            let crossStart = edge(of: left[2]), crossEnd = edge(of: right[0], atEnd: true)
+            let cross = repaired(crossStart, crossEnd, original: page.selection(from: crossStart, to: crossEnd)!)
+            check(cross?.text.string == [left[2], right[0]].joined(separator: "\n")
+                    && cross?.highlights.count == 2,
+                  "a drag to the top of the next column follows document reading order")
+            let heading = repaired(edge(of: caption), edge(of: caption, atEnd: true), original: full)
+            check(heading?.text.string == caption && heading?.highlights.count == 1,
+                  "a full-width caption remains a single selection row above columns")
+        }
+        do {
             // An outlined box in a transformed coordinate system with ordinary labels and no colored fill.
             let data = NSMutableData()
             var media = CGRect(x: 0, y: 0, width: 600, height: 800)
@@ -333,6 +389,38 @@ struct ReaderRegressionTests {
             let groups2 = root2?.allChildren.filter { $0.accessibilityRole() == .group } ?? []
             check(groups2.count == 2 && groups2.allSatisfy { $0.allChildren.count == 2 },
                   "two-column staggered baselines partition into two separate column paragraphs")
+
+            let leftLines = ["Left paragraph starts on this row.", "Left paragraph continues at the edge.",
+                             "Left paragraph ends on the third row."]
+            let rightLines = ["Right paragraph starts on this row.", "Right paragraph continues on its side.",
+                              "Right paragraph ends on the third row."]
+            let fullCaption = "One caption stretches across the gutter and above both columns of the page."
+            let alignedColumns = makePDF { ctx in
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+                let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)]
+                (fullCaption as NSString).draw(at: CGPoint(x: 50, y: 660), withAttributes: attrs)
+                for (index, pair) in zip(leftLines, rightLines).enumerated() {
+                    let y = 612 - 16 * index
+                    (pair.0 as NSString).draw(at: CGPoint(x: 50, y: y), withAttributes: attrs)
+                    (pair.1 as NSString).draw(at: CGPoint(x: 319, y: y), withAttributes: attrs)
+                }
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            let (alignedWindow, alignedRoot) = buildAccessibilityRoot(for: alignedColumns)
+            defer { alignedWindow.orderOut(nil) }
+            let alignedElements = alignedRoot?.allChildren ?? []
+            let alignedParagraphs = alignedElements.filter { $0.accessibilityRole() == .group }
+                .sorted { $0.pageRect.minX < $1.pageRect.minX }
+            check(alignedParagraphs.count == 2
+                  && alignedParagraphs.first?.allChildren.compactMap { $0.accessibilityValue() as? String } == leftLines
+                  && alignedParagraphs.last?.allChildren.compactMap { $0.accessibilityValue() as? String } == rightLines
+                  && alignedParagraphs.first.map { $0.pageRect.maxX < 319 } == true
+                  && alignedParagraphs.last.map { $0.pageRect.minX > 310 } == true,
+                  "screenshot lines and paragraphs stay in their columns when the baselines align across a narrow gutter")
+            check(alignedElements.contains { $0.accessibilityRole() == .staticText
+                && ($0.accessibilityValue() as? String) == fullCaption && $0.pageRect.maxX > 319 },
+                  "screenshot selection preserves a caption spanning both columns")
 
             // 3. Paragraphs inside a framed panel and direct GeometryElement.accessibilityHitTest
             let framedParaPDF = makePDF { ctx in

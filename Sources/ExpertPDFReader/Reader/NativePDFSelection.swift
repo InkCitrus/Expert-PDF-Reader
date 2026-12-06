@@ -23,8 +23,8 @@ enum NativePDFSelection {
         if startIndex > endIndex || (startPage === endPage && start.y < end.y) { swap(&first, &last) }
         let firstGeometry = NativePDFPageGeometry.geometry(for: first.page)
         let lastGeometry = first.page === last.page ? firstGeometry : NativePDFPageGeometry.geometry(for: last.page)
-        guard var firstRow = firstGeometry.nearestRow(to: first.point),
-              var lastRow = lastGeometry.nearestRow(to: last.point) else { return nil }
+        guard var firstRow = firstGeometry.nearestSelectionRow(to: first.point),
+              var lastRow = lastGeometry.nearestSelectionRow(to: last.point) else { return nil }
         if first.page === last.page, firstRow > lastRow {
             swap(&first, &last)
             swap(&firstRow, &lastRow)
@@ -38,19 +38,57 @@ enum NativePDFSelection {
         for index in document.index(for: first.page)...document.index(for: last.page) {
             guard let page = document.page(at: index) else { continue }
             let geometry = NativePDFPageGeometry.geometry(for: page)
+            let rows = geometry.selectionRows
             let lo = page === first.page ? firstRow : 0
-            let hi = page === last.page ? lastRow : geometry.rows.count - 1
-            guard lo <= hi, geometry.rows.indices.contains(lo), geometry.rows.indices.contains(hi) else { continue }
+            let hi = page === last.page ? lastRow : rows.count - 1
+            guard lo <= hi, rows.indices.contains(lo), rows.indices.contains(hi) else { continue }
+            let rowRange = lo..<(hi + 1)
+            var native = IndexSet()
+            for rangeIndex in 0..<original.numberOfTextRanges(on: page) {
+                let range = original.range(at: rangeIndex, on: page)
+                if range.location != NSNotFound { native.insert(integersIn: range.location..<NSMaxRange(range)) }
+            }
+            // Use physical rows within a column and keep PDFKit's document order when
+            // a selection crosses columns.
+            let spansColumns = geometry.selectionColumns.contains { $0.overlaps(rowRange) }
+                && !geometry.selectionColumns.contains { $0.contains(lo) && $0.contains(hi) }
+            let useNativeRanges = spansColumns && !native.isEmpty
+            let selectedRows: [Int]
+            if useNativeRanges {
+                selectedRows = rows.indices.compactMap { index -> (index: Int, location: Int)? in
+                    let location = rows[index].glyphs.flatMap(\.ranges).compactMap { range -> Int? in
+                        guard let match = native.integerGreaterThanOrEqualTo(range.location),
+                              match < NSMaxRange(range) else { return nil }
+                        return match
+                    }.min()
+                    return location.map { (index, $0) }
+                }.sorted { $0.location < $1.location }.map(\.index)
+            } else {
+                selectedRows = Array(rowRange)
+            }
             let pageText = (page.string ?? "") as NSString
             var wanted = IndexSet()
             var wantedNonWS = IndexSet()
             var selectedLocations: [Int] = []
-            for rowIndex in lo...hi {
-                let row = geometry.rows[rowIndex]
+            for rowIndex in selectedRows {
+                let row = rows[rowIndex]
                 let sameRow = first.page === last.page && firstRow == lastRow
                 let left = sameRow ? min(start.x, end.x) : (page === first.page && rowIndex == lo ? first.point.x : -CGFloat.infinity)
                 let right = sameRow ? max(start.x, end.x) : (page === last.page && rowIndex == hi ? last.point.x : CGFloat.infinity)
-                let glyphs = row.glyphs.filter { $0.bounds.midX >= left && $0.bounds.midX <= right }
+                let glyphs: [NativePDFPageGeometry.Glyph]
+                if useNativeRanges {
+                    glyphs = row.glyphs.compactMap { glyph in
+                        let ranges = glyph.ranges.flatMap { range -> [NSRange] in
+                            native.intersection(IndexSet(integersIn: range.location..<NSMaxRange(range)))
+                                .rangeView.map { NSRange(location: $0.lowerBound, length: $0.count) }
+                        }
+                        guard !ranges.isEmpty else { return nil }
+                        return NativePDFPageGeometry.Glyph(bounds: glyph.bounds, ranges: ranges,
+                                                           isWhitespace: glyph.isWhitespace)
+                    }
+                } else {
+                    glyphs = row.glyphs.filter { $0.bounds.midX >= left && $0.bounds.midX <= right }
+                }
                 let sortedGlyphs = glyphs.sorted { $0.bounds.minX < $1.bounds.minX }
                 guard !sortedGlyphs.isEmpty else { continue }
                 let splitGap = max(row.bounds.height * 2.5, 24.0)
@@ -65,7 +103,7 @@ enum NativePDFSelection {
                     }
                 }
                 segments.append(currentSeg)
-                if first.page === last.page && !sameRow && left == -CGFloat.infinity && segments.count > 1 {
+                if !useNativeRanges && first.page === last.page && !sameRow && left == -CGFloat.infinity && segments.count > 1 {
                     let selectionMinX = min(first.point.x, last.point.x)
                     let bodySegments = segments.filter { $0.maxX >= selectionMinX - 24.0 || $0.width >= 36.0 }
                     if !bodySegments.isEmpty {
@@ -124,13 +162,8 @@ enum NativePDFSelection {
                     }
                 }
             }
-            if zip(selectedLocations, selectedLocations.dropFirst()).contains(where: { $0 > $1 }) {
+            if !useNativeRanges && zip(selectedLocations, selectedLocations.dropFirst()).contains(where: { $0 > $1 }) {
                 reordered = true
-            }
-            var native = IndexSet()
-            for rangeIndex in 0..<original.numberOfTextRanges(on: page) {
-                let range = original.range(at: rangeIndex, on: page)
-                if range.location != NSNotFound { native.insert(integersIn: range.location..<NSMaxRange(range)) }
             }
             if !native.intersection(geometry.excludedIndices).isEmpty { outside = true }
             if !wantedNonWS.subtracting(native).isEmpty { missingFromNative = true }
@@ -270,8 +303,8 @@ final class NativePDFSelectionTracker {
         pdfView.window?.makeFirstResponder(overlay)
         if event.clickCount >= 3 {
             let geometry = NativePDFPageGeometry.geometry(for: page)
-            if let rowIndex = geometry.nearestRow(to: location) {
-                let rowBox = geometry.rows[rowIndex].bounds
+            if let rowIndex = geometry.nearestSelectionRow(to: location) {
+                let rowBox = geometry.selectionRows[rowIndex].bounds
                 if let result = NativePDFSelection.corrected(PDFSelection(document: document), in: document, from: page,
                     at: CGPoint(x: rowBox.minX - 1, y: rowBox.midY), to: page, at: CGPoint(x: rowBox.maxX + 1, y: rowBox.midY), force: true) {
                     apply(result)
@@ -330,7 +363,13 @@ final class NativePDFSelectionTracker {
         let original: PDFSelection
         if force, gesture.page === gesture.endPage {
             original = gesture.page.selection(from: gesture.point, to: gesture.endPoint) ?? PDFSelection(document: gesture.document)
-        } else { original = pdfView.currentSelection ?? PDFSelection(document: gesture.document) }
+        } else if force {
+            original = gesture.document.selection(from: gesture.page, at: gesture.point,
+                                                  to: gesture.endPage, at: gesture.endPoint)
+                ?? PDFSelection(document: gesture.document)
+        } else {
+            original = pdfView.currentSelection ?? PDFSelection(document: gesture.document)
+        }
         guard let result = NativePDFSelection.corrected(original, in: gesture.document, from: gesture.page,
             at: gesture.point, to: gesture.endPage, at: gesture.endPoint, force: force) else {
             if force {

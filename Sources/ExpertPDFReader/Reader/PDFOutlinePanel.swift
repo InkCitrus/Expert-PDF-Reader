@@ -21,7 +21,6 @@ struct PDFOutlinePanel: View {
     @ObservedObject var tab: DocumentTabState
     @ObservedObject private var location: ReadingLocation
     let isDark: Bool
-    @Environment(\.appAccentColor) private var accent
 
     @Binding var filterText: String
     @Binding var hasOutlineNodes: Bool
@@ -87,7 +86,7 @@ struct PDFOutlinePanel: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if hasLoaded && nodes.isEmpty {
-                if !store.autoGenerateOutline && tab.pdfDocument.outlineRoot == nil {
+                if !store.autoGenerateOutline {
                     VStack(spacing: 12) {
                         Image(systemName: "list.bullet.indent")
                             .font(.system(size: 26, weight: .light))
@@ -186,6 +185,11 @@ struct PDFOutlinePanel: View {
                 }
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if isGeneratedOutline && !isGenerating && !nodes.isEmpty {
+                generatedOutlineFooter
+            }
+        }
         .background(AppPalette.panelBackground(isDark))
         .onAppear {
             loadIfNeeded()
@@ -229,22 +233,66 @@ struct PDFOutlinePanel: View {
         }
         .onChange(of: store.autoGenerateOutline) { _, enabled in
             if !enabled {
-                if isGenerating || isGeneratedOutline {
-                    generationTask?.cancel()
-                    generationTask = nil
-                    isGenerating = false
-                    nodes = []
-                    expandedIDs = []
-                    autoExpandedIDs = []
-                    lastScrollTargetAncestors = []
-                    isGeneratedOutline = false
-                    hasLoaded = true
-                }
-            } else if nodes.isEmpty && tab.pdfDocument.outlineRoot == nil && !isGenerating {
+                clearGeneratedOutline()
+            } else if nodes.isEmpty && !isGenerating {
                 hasLoaded = false
                 loadIfNeeded()
             }
         }
+    }
+
+    private var generatedOutlineFooter: some View {
+        let closeLabel = store.autoGenerateOutline
+            ? L10n.tr("关闭自动识别目录", "Turn Off Auto-Recognize Outline")
+            : L10n.tr("关闭", "Close")
+        let background = AppPalette.panelBackground(isDark)
+        let fadeHeight: CGFloat = 8
+        return Button {
+            if store.autoGenerateOutline {
+                store.autoGenerateOutline = false
+            }
+            clearGeneratedOutline()
+        } label: {
+            HStack(spacing: 6) {
+                Text(L10n.tr("自动识别", "Auto-recognized"))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.vertical, 2)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .help(closeLabel)
+        .accessibilityLabel(Text(closeLabel))
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 3)
+        .background(background)
+        .overlay(alignment: .top) {
+            LinearGradient(colors: [background.opacity(0), background], startPoint: .top, endPoint: .bottom)
+                .frame(height: fadeHeight)
+                .offset(y: -fadeHeight)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private func clearGeneratedOutline() {
+        guard isGenerating || isGeneratedOutline else { return }
+        generationTask?.cancel()
+        generationTask = nil
+        isGenerating = false
+        nodes = []
+        expandedIDs = []
+        autoExpandedIDs = []
+        lastScrollTargetAncestors = []
+        pinnedSelection = nil
+        userSelectedNodeID = nil
+        isGeneratedOutline = false
+        hasLoaded = true
     }
 
     private func syncOutlineAvailability() {
@@ -593,11 +641,7 @@ struct PDFOutlinePanel: View {
                     tab.applyPageScanIfNeeded(scan)
                 }
             }
-            guard !Task.isCancelled else {
-                isGenerating = false
-                generationTask = nil
-                return
-            }
+            guard !Task.isCancelled else { return }
             let scanSnapshot = tab.pageScan
             let oddIndexShift = scanSnapshot?.printedNumbers?.oddIndexShift ?? 0
             var labels = tab.pageIndicesByLabel
@@ -616,9 +660,9 @@ struct PDFOutlinePanel: View {
             } onCancel: {
                 worker.cancel()
             }
+            guard !Task.isCancelled else { return }
             isGenerating = false
             generationTask = nil
-            guard !Task.isCancelled else { return }
             tab.cachedGeneratedOutline = (scan: scanSnapshot, entries: generated)
             nodes = buildGeneratedNodes(generated)
             isGeneratedOutline = true

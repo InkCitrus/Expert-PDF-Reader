@@ -8,6 +8,8 @@ enum NativePDFSelection {
         let rect: CGRect
     }
     struct Result {
+        /// Only ranges belonging to the displayed document. Empty when PDFKit
+        /// cannot represent the selection and the overlay owns the entire drag.
         let selection: PDFSelection
         let text: NSAttributedString
         let highlights: [Highlight]
@@ -35,23 +37,39 @@ enum NativePDFSelection {
         var outside = false
         var reordered = false
         var missingFromNative = false
+        var usesIndependentText = false
         for index in document.index(for: first.page)...document.index(for: last.page) {
             guard let page = document.page(at: index) else { continue }
             let geometry = NativePDFPageGeometry.geometry(for: page)
+            let source = geometry.textPage(for: page)
+            if source !== page { usesIndependentText = true }
             let rows = geometry.selectionRows
             let lo = page === first.page ? firstRow : 0
             let hi = page === last.page ? lastRow : rows.count - 1
             guard lo <= hi, rows.indices.contains(lo), rows.indices.contains(hi) else { continue }
             let rowRange = lo..<(hi + 1)
-            var native = IndexSet()
-            for rangeIndex in 0..<original.numberOfTextRanges(on: page) {
-                let range = original.range(at: rangeIndex, on: page)
-                if range.location != NSNotFound { native.insert(integersIn: range.location..<NSMaxRange(range)) }
-            }
             // Use physical rows within a column and keep PDFKit's document order when
             // a selection crosses columns.
             let spansColumns = geometry.selectionColumns.contains { $0.overlaps(rowRange) }
                 && !geometry.selectionColumns.contains { $0.contains(lo) && $0.contains(hi) }
+            var native = IndexSet()
+            let nativeSelection: PDFSelection?
+            if source === page {
+                nativeSelection = original
+            } else if spansColumns {
+                let box = geometry.cropBox
+                let a = page === first.page ? first.point : CGPoint(x: box.minX, y: box.maxY)
+                let b = page === last.page ? last.point : CGPoint(x: box.maxX, y: box.minY)
+                nativeSelection = source.selection(from: a, to: b)
+            } else {
+                nativeSelection = nil
+            }
+            if let nativeSelection {
+                for rangeIndex in 0..<nativeSelection.numberOfTextRanges(on: source) {
+                    let range = nativeSelection.range(at: rangeIndex, on: source)
+                    if range.location != NSNotFound { native.insert(integersIn: range.location..<NSMaxRange(range)) }
+                }
+            }
             let useNativeRanges = spansColumns && !native.isEmpty
             let selectedRows: [Int]
             if useNativeRanges {
@@ -66,7 +84,7 @@ enum NativePDFSelection {
             } else {
                 selectedRows = Array(rowRange)
             }
-            let pageText = (page.string ?? "") as NSString
+            let pageText = (source.string ?? "") as NSString
             var wanted = IndexSet()
             var wantedNonWS = IndexSet()
             var selectedLocations: [Int] = []
@@ -146,8 +164,9 @@ enum NativePDFSelection {
                 }
                 var previousBounds: CGRect?
                 for (range, runBounds) in runs {
-                    if let part = page.selection(for: NSRange(location: range.lowerBound, length: range.count)) {
-                        selection.add(part)
+                    if let part = source.selection(for: NSRange(location: range.lowerBound, length: range.count)) {
+                        // A selection from a detached page cannot be installed on the live document.
+                        if source === page { selection.add(part) }
                         let raw = part.attributedString ?? NSAttributedString(string: part.string ?? "")
                         let trimmed = raw.string.trimmingCharacters(in: .newlines)
                         if !trimmed.isEmpty {
@@ -162,6 +181,7 @@ enum NativePDFSelection {
                     }
                 }
             }
+            if usesIndependentText { continue }
             if !useNativeRanges && zip(selectedLocations, selectedLocations.dropFirst()).contains(where: { $0 > $1 }) {
                 reordered = true
             }
@@ -173,6 +193,10 @@ enum NativePDFSelection {
                     if !native.intersection(indices).isEmpty && wanted.intersection(indices).isEmpty { outside = true }
                 }
             }
+        }
+        if usesIndependentText {
+            guard !highlights.isEmpty, text.length > 0 else { return nil }
+            return Result(selection: PDFSelection(document: document), text: PDFTextCleanup.normalize(text), highlights: highlights)
         }
         let tooTall = original.selectionsByLine().contains { line in
             line.pages.contains { page in
@@ -280,9 +304,7 @@ final class NativePDFSelectionTracker {
     func begin(_ event: NSEvent) {
         guard lastMouseDown != event.timestamp else { return }
         lastMouseDown = event.timestamp
-        gesture = nil
-        directlyTracking = false
-        overlay.highlights = []
+        clear()
         guard event.clickCount == 1, event.modifierFlags.intersection([.shift, .control, .command, .option]).isEmpty,
               let pdfView, let document = pdfView.document else { return }
         let point = pdfView.convert(event.locationInWindow, from: nil)
@@ -312,11 +334,14 @@ final class NativePDFSelectionTracker {
             }
             gesture = nil
             directlyTracking = false
-        } else if event.clickCount >= 2, let word = page.selectionForWord(at: location) {
-            let box = word.bounds(for: page)
-            if let result = NativePDFSelection.corrected(word, in: document, from: page,
-                at: CGPoint(x: box.minX, y: location.y), to: page, at: CGPoint(x: box.maxX, y: location.y), force: true) {
-                apply(result)
+        } else if event.clickCount >= 2 {
+            let source = NativePDFPageGeometry.geometry(for: page).textPage(for: page)
+            if let word = source.selectionForWord(at: location) {
+                let box = word.bounds(for: source)
+                if let result = NativePDFSelection.corrected(word, in: document, from: page,
+                    at: CGPoint(x: box.minX, y: location.y), to: page, at: CGPoint(x: box.maxX, y: location.y), force: true) {
+                    apply(result)
+                }
             }
             gesture = nil
             directlyTracking = false
@@ -389,15 +414,17 @@ final class NativePDFSelectionTracker {
         overlay.stopScrolling()
         gesture = nil
         directlyTracking = false
+        repairedSelection = nil
+        repairedText = nil
+        nativeText = nil
         overlay.highlights = []
         overlay.needsDisplay = true
     }
 
     func currentHighlightDraft(in document: PDFDocument) -> [(pageIndex: Int, text: String, rects: [CGRect])]? {
-        guard let selection = pdfView?.currentSelection,
-              selection === repairedSelection,
+        guard let repairedText, pdfView?.currentSelection === repairedSelection,
               !overlay.highlights.isEmpty else { return nil }
-        let fallbackText = (repairedText?.string ?? selection.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallbackText = repairedText.string.trimmingCharacters(in: .whitespacesAndNewlines)
         var byPage: [Int: (rects: [CGRect], textParts: [String])] = [:]
         for h in overlay.highlights {
             let idx = document.index(for: h.page)
@@ -413,8 +440,9 @@ final class NativePDFSelectionTracker {
             if byPage.count == 1 {
                 text = fallbackText
             } else if let page = document.page(at: idx) {
+                let source = NativePDFPageGeometry.geometry(for: page).textPage(for: page)
                 let joined = rects.compactMap { r in
-                    page.selection(for: r.insetBy(dx: -1, dy: -1))?.string
+                    source.selection(for: r.insetBy(dx: -1, dy: -1))?.string
                 }.joined(separator: " ")
                 text = joined.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? fallbackText : joined
             } else {
@@ -427,9 +455,13 @@ final class NativePDFSelectionTracker {
     private func apply(_ result: NativePDFSelection.Result) {
         guard let pdfView else { return }
         isRepairing = true
-        result.selection.color = .clear
         overlay.highlights = result.highlights
-        pdfView.setCurrentSelection(result.selection, animate: false)
+        if result.selection.pages.isEmpty {
+            pdfView.clearSelection()
+        } else {
+            result.selection.color = .clear
+            pdfView.setCurrentSelection(result.selection, animate: false)
+        }
         repairedSelection = pdfView.currentSelection
         nativeText = pdfView.currentSelection?.string
         repairedText = result.text
@@ -437,8 +469,12 @@ final class NativePDFSelectionTracker {
     }
 
     func copyIfCorrected(to pasteboard: NSPasteboard) -> Bool {
-        guard let text = repairedText, repairedSelection === pdfView?.currentSelection,
-              nativeText == pdfView?.currentSelection?.string, pdfView?.document?.allowsCopying == true else { return false }
+        // PDFKit can reinterpret an unchanged selection after background analysis.
+        // Copy the text captured with the painted highlights. A new gesture or
+        // selection change invalidates that snapshot in begin/selectionChanged.
+        guard let text = repairedText, let pdfView, let document = pdfView.document, document.allowsCopying,
+              overlay.highlights.first?.page.document === document,
+              repairedSelection === pdfView.currentSelection else { return false }
         let item = NSPasteboardItem()
         item.setString(text.string, forType: .string)
         if let rtf = text.rtf(from: NSRange(location: 0, length: text.length), documentAttributes: [:]) { item.setData(rtf, forType: .rtf) }
@@ -524,7 +560,7 @@ final class NativePDFSelectionTracker {
         deinit { scrollTimer?.invalidate() }
         @objc func copy(_ sender: Any?) { owner?.pdfView?.copy(sender) }
         override func keyDown(with event: NSEvent) {
-            if event.keyCode == 53 { owner?.pdfView?.clearSelection() }
+            if event.keyCode == 53 { owner?.clear(); owner?.pdfView?.clearSelection() }
             else { super.keyDown(with: event) }
         }
         override func menu(for event: NSEvent) -> NSMenu? { owner?.pdfView?.menu(for: event) }

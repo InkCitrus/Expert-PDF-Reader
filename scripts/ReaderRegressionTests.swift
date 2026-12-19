@@ -155,6 +155,76 @@ struct ReaderRegressionTests {
                   "a full-width caption remains a single selection row above columns")
         }
         do {
+            // Exercise the same physical page before and after a text index change.
+            // PDFKit may reorder a block and stop returning bounds for its ranges.
+            final class ReindexedPage: PDFPage {
+                var reindexed: Bool { (document?.delegate as? TestDelegate)?.reindexed == true }
+                override var string: String? {
+                    guard reindexed, let text = super.string else { return super.string }
+                    return String(text.reversed())
+                }
+                override func selection(for range: NSRange) -> PDFSelection? {
+                    let selection = super.selection(for: range)
+                    if reindexed, let selection, selection.bounds(for: self).midY > 100 { return nil }
+                    return selection
+                }
+            }
+            final class TestDelegate: NSObject, PDFDocumentDelegate {
+                var reindexed = false
+                func classForPage() -> AnyClass { ReindexedPage.self }
+            }
+            let url = root.appendingPathComponent("MarginLabels.pdf")
+            var box = CGRect(x: 0, y: 0, width: 600, height: 800)
+            let context = CGContext(url as CFURL, mediaBox: &box, nil)!
+            context.beginPDFPage(nil)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+            let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)]
+            let body = ["These words form a long line of text.", "A short end."]
+            let labels = ["A01", "A02"]
+            for index in labels.indices {
+                let y = CGFloat(620 - index * 18)
+                (labels[index] as NSString).draw(at: CGPoint(x: 40, y: y), withAttributes: attributes)
+                (body[index] as NSString).draw(at: CGPoint(x: 96, y: y), withAttributes: attributes)
+            }
+            ("Unrelated footer text." as NSString).draw(at: CGPoint(x: 40, y: 40), withAttributes: attributes)
+            NSGraphicsContext.restoreGraphicsState()
+            context.endPDFPage()
+            context.closePDF()
+
+            let delegate = TestDelegate()
+            let document = PDFDocument(url: url)!
+            document.delegate = delegate
+            let page = document.page(at: 0)!
+            let before = NativePDFPageGeometry.geometry(for: page)
+            check(before.textPage(for: page) === page, "intact text does not require a second page")
+            func drag(_ a: CGPoint, _ b: CGPoint) -> NativePDFSelection.Result? {
+                NativePDFSelection.corrected(PDFSelection(document: document), in: document,
+                    from: page, at: a, to: page, at: b, force: true)
+            }
+            let labelStart = CGPoint(x: 39, y: 626), labelEnd = CGPoint(x: 65, y: 608)
+            let bodyStart = CGPoint(x: 95, y: 626), bodyEnd = CGPoint(x: 230, y: 608)
+            for degraded in [false, true] {
+                delegate.reindexed = degraded
+                let label = drag(labelStart, labelEnd)
+                check(label?.text.string == labels.joined(separator: "\n") && label?.highlights.count == 2
+                      && label?.highlights.allSatisfy { $0.rect.maxX < 96 } == true
+                      && drag(labelEnd, labelStart)?.text.string == label?.text.string,
+                      "narrow margin labels stay separate in both directions (reindexed: \(degraded))")
+                let content = drag(bodyStart, bodyEnd)
+                check(content?.text.string == body.joined(separator: "\n") && content?.highlights.count == 2
+                      && content?.highlights.allSatisfy { $0.page === page && $0.rect.minX > 90 && $0.rect.minY > 550 } == true
+                      && drag(bodyEnd, bodyStart)?.text.string == content?.text.string,
+                      "a drag beyond the short last line retains the whole body without labels or footer (reindexed: \(degraded))")
+            }
+            let after = NativePDFPageGeometry.geometry(for: page)
+            check(after.textPage(for: page) !== page && after.needsDirectSelection
+                  && NativePDFPageGeometry.geometry(for: page) === after,
+                  "reordered ranges with missing bounds switch to and reuse the independent text page")
+            check(after.rows.contains { after.text(for: $0, on: page).contains(body[0]) },
+                  "accessibility gets the recovered body text from the same geometry")
+        }
+        do {
             // An outlined box in a transformed coordinate system with ordinary labels and no colored fill.
             let data = NSMutableData()
             var media = CGRect(x: 0, y: 0, width: 600, height: 800)

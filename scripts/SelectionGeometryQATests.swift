@@ -10,6 +10,8 @@ final class SelectionGeometryQARunner: NSObject, NSApplicationDelegate {
         let to: [Double]
         let expected: String
         let maximumHighlightHeight: Double?
+        // Opt in only for fixtures that PDFKit reorders in the background.
+        let waitForReindexBeforeCopy: Bool?
     }
     var window: NSWindow!
     var failures = 0
@@ -52,6 +54,7 @@ final class SelectionGeometryQARunner: NSObject, NSApplicationDelegate {
                 view.go(to: page)
                 try? await Task.sleep(nanoseconds: 100_000_000)
                 let a = CGPoint(x: item.from[0], y: item.from[1]), b = CGPoint(x: item.to[0], y: item.to[1])
+                let initialText = item.waitForReindexBeforeCopy == true ? page.string : nil
                 let start = view.convert(view.convert(a, from: page), to: nil)
                 let end = view.convert(view.convert(b, from: page), to: nil)
                 let stamp = ProcessInfo.processInfo.systemUptime
@@ -68,6 +71,13 @@ final class SelectionGeometryQARunner: NSObject, NSApplicationDelegate {
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.23) { post(.leftMouseUp, end, 0.23) }
                 try? await Task.sleep(nanoseconds: 450_000_000)
+                if let initialText {
+                    let deadline = ProcessInfo.processInfo.systemUptime + 120
+                    while page.string == initialText && ProcessInfo.processInfo.systemUptime < deadline {
+                        try? await Task.sleep(nanoseconds: 250_000_000)
+                    }
+                    check(page.string != initialText, "\(item.name): PDFKit changed its text index before copy")
+                }
                 let before = board.changeCount
                 if before != observedChange { previous = snapshot() }
                 view.copy(nil)
@@ -77,9 +87,9 @@ final class SelectionGeometryQARunner: NSObject, NSApplicationDelegate {
                 let actual = board.string(forType: .string) ?? ""
                 check(board.changeCount != before && compact(actual) == compact(item.expected), "\(item.name): mouse gesture copies the independently supplied expected text")
                 if compact(actual) != compact(item.expected) { print("ACTUAL \(String(reflecting: actual))") }
-                if let maximum = item.maximumHighlightHeight, let original = page.selection(from: a, to: b),
-                   let result = NativePDFSelection.corrected(original, in: document, from: page, at: a, to: page, at: b, force: true) {
-                    check(!result.highlights.isEmpty && result.highlights.allSatisfy { $0.rect.height <= maximum },
+                if let maximum = item.maximumHighlightHeight {
+                    let rects = view.extractCurrentSelectionDrafts().flatMap(\.rects)
+                    check(!rects.isEmpty && rects.allSatisfy { $0.height <= maximum },
                           "\(item.name): highlight stays inside the physical text row")
                 }
                 if let directory = env["CLIPBOARD_QA_EVIDENCE_DIR"],

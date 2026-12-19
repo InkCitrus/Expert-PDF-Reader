@@ -21,19 +21,71 @@ final class NativePDFPageGeometry {
     let selectionColumns: [Range<Int>]
     let verticalSpans: [CGRect]
     let excludedIndices: IndexSet
-    let needsDirectSelection: Bool
+    var needsDirectSelection: Bool { textDocument != nil || hasComplexLayout }
+    private let hasComplexLayout: Bool
+    private let indexedText: String
+    private var textDocument: PDFDocument?
+
+    // Keep extraction and glyph ranges in the same index space. The on-screen page
+    // remains the owner of coordinates, links and highlights.
+    func textPage(for displayedPage: PDFPage) -> PDFPage {
+        textDocument?.page(at: 0) ?? displayedPage
+    }
 
     static func geometry(for page: PDFPage) -> NativePDFPageGeometry {
         let box = page.bounds(for: .cropBox)
-        if let saved = cache.object(forKey: page), saved.cropBox == box { return saved }
-        let result = NativePDFPageGeometry(page: page)
+        // PDFKit can reorder text after background analysis without changing the
+        // character count or crop box. Ranges built before that change are stale.
+        let saved = cache.object(forKey: page)
+        if let saved, saved.cropBox == box,
+           saved.textDocument != nil || saved.indexedText == (page.string ?? "") { return saved }
+        let snapshot = independentTextDocumentIfNeeded(for: page)
+        let source = snapshot?.page(at: 0) ?? page
+        // After reindexing, an independent page can still match the original index
+        // exactly. Reuse its mapped glyphs instead of rebuilding them mid-drag.
+        if let snapshot, let saved, saved.cropBox == box, saved.indexedText == source.string {
+            saved.textDocument = snapshot
+            return saved
+        }
+        let result = NativePDFPageGeometry(page: source, textDocument: snapshot)
         cache.setObject(result, forKey: page)
         return result
     }
 
-    private init(page: PDFPage) {
+    /// Some analyzed pages still expose drawing glyphs, but PDFKit returns no
+    /// selection bounds for entire blocks. Only keep the independent page when
+    /// it recovers more text at the same physical coordinates.
+    private static func independentTextDocumentIfNeeded(for page: PDFPage) -> PDFDocument? {
+        // Probe text ranges directly. Drawing-glyph indices do not necessarily
+        // correspond to the same offsets in the extracted text.
+        func missingBounds(_ page: PDFPage) -> Int {
+            let text = (page.string ?? "") as NSString
+            var missing = 0
+            for i in stride(from: 0, to: text.length, by: max(1, text.length / 32)) {
+                guard let scalar = UnicodeScalar(text.character(at: i)),
+                      CharacterSet.alphanumerics.contains(scalar) else { continue }
+                let range = NSRange(location: i, length: 1)
+                if page.selection(for: range)?.bounds(for: page).isEmpty != false { missing += 1 }
+            }
+            return missing
+        }
+        guard page.rotation % 360 == 0, page.document?.allowsCopying == true else { return nil }
+        let missing = missingBounds(page)
+        guard missing >= 3,
+              let data = page.dataRepresentation, let document = PDFDocument(data: data),
+              let copy = document.page(at: 0), copy.rotation == page.rotation,
+              copy.bounds(for: .mediaBox) == page.bounds(for: .mediaBox),
+              copy.numberOfCharacters > 0, missingBounds(copy) < missing else { return nil }
+        let cropBox = page.bounds(for: .cropBox)
+        if copy.bounds(for: .cropBox) != cropBox { copy.setBounds(cropBox, for: .cropBox) }
+        return document
+    }
+
+    private init(page: PDFPage, textDocument: PDFDocument? = nil) {
+        self.textDocument = textDocument
         cropBox = page.bounds(for: .cropBox)
-        let pageText = (page.string ?? "") as NSString
+        indexedText = page.string ?? ""
+        let pageText = indexedText as NSString
         let textLength = pageText.length
 
         struct CharInfo {
@@ -532,7 +584,7 @@ final class NativePDFPageGeometry {
         }
         let layout = Self.arrangeSelectionRows(clampedRows, fontHeight: typicalHeight, pageWidth: cropBox.width)
         self.excludedIndices = excluded
-        self.needsDirectSelection = oversized || interleaved || !excluded.isEmpty || !layout.columns.isEmpty
+        self.hasComplexLayout = oversized || interleaved || !excluded.isEmpty || !layout.columns.isEmpty
         self.rows = clampedRows
         self.selectionRows = layout.rows
         self.selectionColumns = layout.columns
@@ -546,17 +598,22 @@ final class NativePDFPageGeometry {
     ) -> (rows: [Row], columns: [Range<Int>]) {
         let minimumGap = max(fontHeight * 1.5, pageWidth * 0.018)
         let minimumLineWidth = max(fontHeight * 5, pageWidth * 0.12)
+        let minimumLabelWidth = fontHeight * 1.25
         var gaps: [(row: Int, span: ClosedRange<CGFloat>)] = []
+        var labelGaps: [(row: Int, span: ClosedRange<CGFloat>, start: CGFloat)] = []
         for (index, row) in rows.enumerated() {
             let ink = row.glyphs.filter { !$0.isWhitespace }
             guard let first = ink.first, let last = ink.last else { continue }
             var rightEdge = first.bounds.maxX
             for glyph in ink.dropFirst() {
                 let next = glyph.bounds.minX
-                if next - rightEdge >= minimumGap,
-                   rightEdge - first.bounds.minX >= minimumLineWidth,
-                   last.bounds.maxX - next >= minimumLineWidth {
-                    gaps.append((index, rightEdge...next))
+                if next - rightEdge >= minimumGap, last.bounds.maxX - next >= minimumLineWidth {
+                    let width = rightEdge - first.bounds.minX
+                    if width >= minimumLineWidth {
+                        gaps.append((index, rightEdge...next))
+                    } else if width >= minimumLabelWidth {
+                        labelGaps.append((index, rightEdge...next, first.bounds.minX))
+                    }
                 }
                 rightEdge = max(rightEdge, glyph.bounds.maxX)
             }
@@ -573,6 +630,14 @@ final class NativePDFPageGeometry {
             }
         }
 
+        // Margin labels can be much narrower than prose. Require repeated alignment
+        // on both sides of their gutter so a single indent isn't a column.
+        for gap in labelGaps where labelGaps.contains(where: {
+            $0.row != gap.row && abs($0.start - gap.start) < fontHeight
+                && abs($0.span.upperBound - gap.span.upperBound) < fontHeight
+        }) {
+            gaps.append((gap.row, gap.span))
+        }
         var splitX: CGFloat?
         var support = 1
         var narrowestGap = CGFloat.infinity
@@ -600,7 +665,7 @@ final class NativePDFPageGeometry {
                 leftColumn.removeAll(keepingCapacity: true)
                 rightColumn.removeAll(keepingCapacity: true)
             }
-            guard leftColumn.filter({ $0.bounds.width >= minimumLineWidth }).count >= 2,
+            guard leftColumn.filter({ $0.bounds.width >= minimumLabelWidth }).count >= 2,
                   rightColumn.filter({ $0.bounds.width >= minimumLineWidth }).count >= 2,
                   let leftFirst = leftColumn.first, let leftLast = leftColumn.last,
                   let rightFirst = rightColumn.first, let rightLast = rightColumn.last,
@@ -704,19 +769,28 @@ final class NativePDFPageGeometry {
     }
 
     func nearestSelectionRow(to point: CGPoint) -> Int? {
-        selectionRows.indices.min {
-            func distance(_ box: CGRect) -> CGFloat {
-                let dy = max(0, max(box.minY - point.y, point.y - box.maxY))
-                let dx = max(0, max(box.minX - point.x, point.x - box.maxX))
-                return dy * dy + dx * dx
-            }
-            return distance(selectionRows[$0].bounds) < distance(selectionRows[$1].bounds)
+        func distance(_ index: Int) -> CGFloat {
+            let box = selectionRows[index].bounds
+            let dy = max(0, max(box.minY - point.y, point.y - box.maxY))
+            let dx = max(0, max(box.minX - point.x, point.x - box.maxX))
+            return dy * dy + dx * dx
         }
+        guard let nearest = selectionRows.indices.min(by: { distance($0) < distance($1) }) else { return nil }
+        // A drag past the end of a short line should stay on that baseline, even when
+        // the longer line above is closer. Don't jump across a column gutter.
+        let column = selectionColumns.first { $0.contains(nearest) }
+        let onLine = selectionRows.indices.filter { index in
+            let box = selectionRows[index].bounds
+            return box.minY <= point.y && point.y <= box.maxY && point.x >= box.minX
+                && selectionColumns.first(where: { $0.contains(index) }) == column
+        }
+        return onLine.min(by: { distance($0) < distance($1) }) ?? nearest
     }
 
     /// Row labels must come from the mapped native ranges. Selecting the row by its two endpoints
     /// can jump to another baseline at whitespace and reintroduce unrelated text into accessibility.
-    func text(for row: Row, on page: PDFPage) -> String {
+    func text(for row: Row, on displayedPage: PDFPage) -> String {
+        let page = textPage(for: displayedPage)
         var seen = IndexSet(), runs: [(Range<Int>, CGRect)] = []
         for glyph in row.glyphs {
             for range in glyph.ranges {
